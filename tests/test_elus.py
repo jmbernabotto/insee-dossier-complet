@@ -77,6 +77,19 @@ class ElusLogicTest(unittest.TestCase):
         res = elus.mettre_en_forme(df)
         self.assertEqual(list(res["Fonction"]), ["5ème Vice-président ; Président de commission", ""])
 
+    def test_mayors_are_matched_to_councillors(self):
+        identite = {"Nom de l'élu": ["MARTIN", "ABEL"], "Prénom de l'élu": ["Line", "Paul"],
+                    "Date de naissance": ["1970-01-01", "1980-01-01"]}
+        membres = pd.DataFrame({**identite,
+                                "Libellé de la commune de rattachement": ["Alpha", "Beta"],
+                                "Libellé de la fonction": ["Président", ""]})
+        maires = pd.DataFrame({k: v[:1] for k, v in identite.items()}).assign(
+            **{"Libellé de la commune": "Alpha"})
+        tableau = elus.mettre_en_forme(elus.ajouter_mairies(membres, maires))
+        self.assertEqual(list(tableau["Maire de"]), ["Alpha", ""])
+        texte = elus.contexte_llm(tableau, "2026-11-20")
+        self.assertIn("Line MARTIN (commune de rattachement : Alpha ; maire de Alpha)", texte)
+
 
 if __name__ == "__main__":
     unittest.main()

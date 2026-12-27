@@ -22,6 +22,15 @@ le rapport PDF et dans le contexte de l'assistant IA (« qui est le maire ? »).
 au plus une fois par 24 h ; l'application doit pouvoir joindre `www.data.gouv.fr` et
 `static.data.gouv.fr`.
 
+## Recherche web de l'assistant (Exa)
+
+Avec `EXA_API_KEY` dans les secrets, le chat propose « Rechercher aussi sur le web (Exa) », cochée
+par défaut : la question et le nom du territoire sont envoyés à [Exa](https://exa.ai), et les
+extraits trouvés sont joints au contexte du modèle. Les adresses consultées s'affichent sous la
+réponse. Les données INSEE et le répertoire des élus restent prioritaires.
+
+Les maires des communes membres sont connus sans le web : ils viennent du Répertoire national des élus.
+
 ## Assistant IA : OpenRouter
 
 L'assistant conversationnel s'appuie sur [OpenRouter](https://openrouter.ai), ce qui permet
