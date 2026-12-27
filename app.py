@@ -44,13 +44,14 @@ for _env_var, _secret_name in (("insee_key", "PYNSEE_KEY"), ("insee_secret", "PY
 # Configuration OpenRouter
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_KEY = get_secret("OPENROUTER_API_KEY")
-DEFAULT_MODEL = get_secret("OPENROUTER_MODEL", "google/gemini-3.7-flash")
-MAX_TOKENS = 1500          # borne la longueur d'une réponse
+DEFAULT_MODEL = get_secret("OPENROUTER_MODEL", "anthropic/claude-opus-5.6")
+MAX_TOKENS = 8000          # plafond par réponse, raisonnement du modèle compris
 STREAM_TIMEOUT = (10, 180)  # (connexion, lecture entre deux chunks)
 MAX_HISTORY_MESSAGES = 8   # derniers échanges utiles envoyés au modèle
 MAX_HISTORY_CHARS = 4000   # borne simple pour éviter un contexte trop lourd
 # Modèles proposés si le catalogue OpenRouter n'est pas joignable
 FALLBACK_MODELS = [
+    "anthropic/claude-opus-5.6",
     "google/gemini-3.7-flash",
     "google/gemini-3.1-pro-preview",
     "anthropic/claude-sonnet-5",
