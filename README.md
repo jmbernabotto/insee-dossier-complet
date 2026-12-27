@@ -4,10 +4,11 @@ Permet d'interroger et de créer le dossier complet INSEE pour les territoires c
 
 ## Interface
 
-La vue générale est un « tableau de bord en points » (`ui.py`) : chiffres sur afficheur à
-points, frise des sources collectées, barres de points et mot d'état en trame. Le langage visuel
-reprend celui de l'Atelier de Public IA ; le code est propre à ce dépôt. Les couleurs sont
-définies dans `.streamlit/config.toml`.
+Style « Quiet paper » (`ui.py`) : fond gris chaud, cartes blanches, chiffres fins, légendes en
+chasse fixe et un seul accent orange, d'après le modèle
+[paper-widgets](https://uberdesigner.ai/t/paper-widgets). Le thème est dans
+`.streamlit/config.toml`. Les polices Geist (licence SIL OFL, voir `static/fonts/LICENSE`) sont
+servies par l'application : aucun appel à un service de polices externe.
 
 ## Élus de la collectivité
 

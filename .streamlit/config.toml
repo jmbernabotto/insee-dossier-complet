@@ -1,6 +1,45 @@
+[server]
+enableStaticServing = true
+
 [theme]
 base = "light"
 primaryColor = "#f68428"
-backgroundColor = "#dfe3e6"
-secondaryBackgroundColor = "#ffffff"
-textColor = "#043145"
+backgroundColor = "#e7e5e0"
+secondaryBackgroundColor = "#f8f7f4"
+textColor = "#141416"
+borderColor = "rgba(20, 20, 22, 0.12)"
+baseRadius = "14px"
+buttonRadius = "full"
+font = "Geist, system-ui, sans-serif"
+codeFont = "'Geist Mono', monospace"
+
+[theme.sidebar]
+backgroundColor = "#121215"
+secondaryBackgroundColor = "#222226"
+textColor = "#f4f3f0"
+borderColor = "rgba(244, 243, 240, 0.18)"
+
+[[theme.fontFaces]]
+family = "Geist"
+url = "app/static/fonts/geist-sans-latin-300-normal.woff2"
+weight = 300
+
+[[theme.fontFaces]]
+family = "Geist"
+url = "app/static/fonts/geist-sans-latin-400-normal.woff2"
+weight = 400
+
+[[theme.fontFaces]]
+family = "Geist"
+url = "app/static/fonts/geist-sans-latin-600-normal.woff2"
+weight = 600
+
+[[theme.fontFaces]]
+family = "Geist Mono"
+url = "app/static/fonts/geist-mono-latin-400-normal.woff2"
+weight = 400
+
+[[theme.fontFaces]]
+family = "Geist Mono"
+url = "app/static/fonts/geist-mono-latin-500-normal.woff2"
+weight = 500
