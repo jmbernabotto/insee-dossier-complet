@@ -22,6 +22,7 @@ FICHIERS = {
     "departementaux": "conseillers-departementaux",
     "regionaux": "conseillers-regionaux",
     "assemblees": "membres-assemblee",  # collectivités à statut particulier
+    "maires": "elus-maires",
 }
 
 # Code INSEE du territoire -> code de la collectivité dans le fichier des assemblées
@@ -176,6 +177,21 @@ def _rang(fonction):
     return rang, int(numero.group()) if numero else 0
 
 
+def _cles_personnes(df):
+    """Nom, prénom et date de naissance : identifient une personne d'un fichier à l'autre."""
+    colonnes = [_colonne(df, "nom-de-lelu"), _colonne(df, "prenom-de-lelu"),
+                _colonne(df, "date-de-naissance")]
+    return list(zip(*(df[c].str.strip() for c in colonnes)))
+
+
+def ajouter_mairies(extrait, maires):
+    """Ajoute la colonne « Maire de » : la commune dont chaque élu est maire, sinon vide."""
+    cles = set(_cles_personnes(extrait))
+    communes = maires[_colonne(maires, "libelle", "commune")].str.strip()
+    mairies = {cle: commune for cle, commune in zip(_cles_personnes(maires), communes) if cle in cles}
+    return extrait.assign(**{"Maire de": [mairies.get(c, "") for c in _cles_personnes(extrait)]})
+
+
 def mettre_en_forme(df):
     """Réduit un extrait RNE aux colonnes affichées, exécutif en tête puis ordre alphabétique."""
     colonnes = {
@@ -190,6 +206,7 @@ def mettre_en_forme(df):
         "Commune": ("libelle", "commune"),
         "Secteur": ("libelle", "secteur"),
         "Canton": ("libelle", "canton"),
+        "Maire de": ("maire-de",),
     }
     for titre, fragments in optionnelles.items():
         try:
@@ -224,8 +241,17 @@ def contexte_llm(tableau, date_maj, note=None):
 
     Les élus exerçant une fonction sont détaillés ; les autres sont listés par leur nom.
     """
-    def nom(ligne):
-        return f"{ligne['Prénom']} {ligne['Nom']}".strip()
+    # La commune n'est précisée que si elle varie d'un élu à l'autre (cas d'un EPCI)
+    plusieurs_communes = "Commune" in tableau.columns and tableau["Commune"].nunique() > 1
+
+    def nom(ligne, avec_commune=False):
+        details = []
+        if avec_commune and plusieurs_communes:
+            details.append(f"commune de rattachement : {ligne['Commune']}")
+        if ligne.get("Maire de"):
+            details.append(f"maire de {ligne['Maire de']}")
+        suite = f" ({' ; '.join(details)})" if details else ""
+        return f"{ligne['Prénom']} {ligne['Nom']}".strip() + suite
 
     lignes = [f"Élus de la collectivité — Répertoire national des élus, fichier du {date_maj} :"]
     if note:
@@ -235,9 +261,11 @@ def contexte_llm(tableau, date_maj, note=None):
         sexes = tableau["Sexe"].value_counts()
         total += f" ({sexes.get('F', 0)} femmes, {sexes.get('M', 0)} hommes)"
     lignes.append(total + ".")
+    if "Maire de" in tableau.columns:
+        lignes.append("Un élu sans mention « maire de » n'est pas maire d'après le répertoire.")
 
     avec_fonction = tableau[tableau["Fonction"] != ""]
-    lignes += [f"- {e['Fonction']} : {nom(e)}" for _, e in avec_fonction.iterrows()]
+    lignes += [f"- {e['Fonction']} : {nom(e, avec_commune=True)}" for _, e in avec_fonction.iterrows()]
     autres = [nom(e) for _, e in tableau[tableau["Fonction"] == ""].iterrows()]
     if autres:
         lignes.append("Élus sans fonction particulière : " + ", ".join(autres) + ".")
