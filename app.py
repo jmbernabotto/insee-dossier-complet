@@ -11,72 +11,16 @@ import io
 import os
 import datetime
 from dotenv import load_dotenv
+import contextlib
 import pynsee
 import elus
+import ui
 
 load_dotenv()
 
 st.set_page_config(page_title="Dossier INSEE Expert", layout="wide", initial_sidebar_state="expanded")
 
-# --- STYLE CSS PERSONNALISÉ ---
-st.markdown("""
-    <style>
-    /* Global Background and Font */
-    .stApp {
-        background-color: #f8f9fa;
-    }
-    
-    /* Custom Card Style */
-    .metric-card {
-        background-color: white;
-        padding: 20px;
-        border-radius: 12px;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.05);
-        border-left: 5px solid #003366;
-        margin-bottom: 20px;
-    }
-    
-    .metric-label {
-        color: #6c757d;
-        font-size: 0.9rem;
-        font-weight: 500;
-        text-transform: uppercase;
-        margin-bottom: 5px;
-    }
-    
-    .metric-value {
-        color: #003366;
-        font-size: 1.8rem;
-        font-weight: 700;
-    }
-    
-    /* Sidebar styling */
-    section[data-testid="stSidebar"] {
-        background-color: #003366;
-    }
-    section[data-testid="stSidebar"] .stMarkdown, section[data-testid="stSidebar"] label {
-        color: white !important;
-    }
-    
-    /* Tabs styling */
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 20px;
-    }
-    .stTabs [data-baseweb="tab"] {
-        height: 50px;
-        white-space: pre-wrap;
-        background-color: white;
-        border-radius: 8px 8px 0 0;
-        gap: 1px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-    }
-    .stTabs [aria-selected="true"] {
-        background-color: #003366 !important;
-        color: white !important;
-    }
-    </style>
-    """, unsafe_allow_html=True)
+st.markdown(ui.CSS, unsafe_allow_html=True)
 
 def get_secret(name, default=None):
     """Lit une valeur dans les secrets Streamlit, sinon dans les variables d'environnement."""
@@ -1594,7 +1538,7 @@ def build_elus_context(code, kind):
 def render_elus(code, kind, title):
     """Affiche les élus de la collectivité sélectionnée."""
     st.subheader(f"Élus : {title}")
-    with st.spinner("Chargement du Répertoire national des élus..."):
+    with chargement("Chargement du Répertoire national des élus..."):
         tableau, date_maj, message = get_elus(code, kind)
     if tableau is None:
         st.warning(message)
@@ -1613,7 +1557,77 @@ def render_elus(code, kind, title):
     )
 
 
-st.title("📊 Dossier INSEE")
+@contextlib.contextmanager
+def chargement(libelle):
+    """Affiche des points animés pendant un traitement."""
+    zone = st.empty()
+    zone.markdown(ui.chargement(libelle), unsafe_allow_html=True)
+    try:
+        yield
+    finally:
+        zone.empty()
+
+
+def render_tableau(code, kind, title, type_label, indicators):
+    """Vue d'ensemble d'un territoire : indicateurs, sources collectées et compteurs."""
+    def valeur(cle, decimales=0):
+        v = indicators.get(cle)
+        return None if v is None or pd.isna(v) else ui.nombre(float(v), decimales)
+
+    pauvrete = indicators.get('Taux de pauvreté (%)')
+    tuiles = [
+        ui.tuile("Population 2022", valeur('Population'), "hab."),
+        ui.tuile("Densité", valeur('Densité (hab/km²)', 1), "hab/km²"),
+        ui.tuile("Revenu médian (2021)", valeur('Niveau de vie Médian (€)'), "€"),
+        ui.tuile("Taux de pauvreté", valeur('Taux de pauvreté (%)', 1), "%",
+                 # 30 % est pris comme seuil critique : la barre est alors pleine
+                 None if pauvrete is None or pd.isna(pauvrete) else float(pauvrete) / 30),
+    ]
+
+    with chargement("Collecte des données..."):
+        structure = get_age_sex_structure(code, kind)
+        tableau, date_maj, message = get_elus(code, kind)
+
+    population = 'Population' in indicators
+    revenus = any(k in indicators for k in ('Niveau de vie Médian (€)', 'Taux de pauvreté (%)'))
+    etapes = [
+        {"libelle": "Population et territoire", "ok": population,
+         "resume": "Effectif et surface du territoire" if population else "Données non disponibles"},
+        {"libelle": "Revenus et pauvreté", "ok": revenus,
+         "resume": "FILOSOFI, API Melodi" if revenus else "Données non disponibles"},
+    ]
+
+    age = {"libelle": "Âge et sexe", "ok": bool(structure), "resume": "Données non disponibles"}
+    if structure:
+        tranches = [t for t in structure["tranches"] if t["T"] is not None]
+        total = sum(t["T"] for t in tranches) or 1
+        age["resume"] = f"Recensement {structure.get('annee') or ''}".strip()
+        age["detail"] = ui.barres("Population par tranche d'âge", [
+            (t["label"], t["T"], ui.nombre(t["T"])) for t in tranches
+        ]) if total > 1 else ""
+    etapes.append(age)
+
+    assemblee = {"libelle": "Élus", "ok": tableau is not None, "resume": message}
+    if tableau is not None:
+        assemblee["resume"] = f"Répertoire national des élus, fichier du {date_maj}"
+        femmes, hommes = (int((tableau.get("Sexe") == s).sum()) for s in ("F", "M"))
+        assemblee["detail"] = ui.barres("Composition de l'assemblée", [
+            ("Femmes", femmes, str(femmes)), ("Hommes", hommes, str(hommes))])
+    etapes.append(assemblee)
+
+    sources = [nom for nom, ok in (("geo.api.gouv.fr", population), ("INSEE FILOSOFI", revenus),
+                                   ("INSEE Recensement", bool(structure)),
+                                   ("Répertoire des élus", tableau is not None)) if ok]
+    compteurs = [("Sources lues", f"{sum(e['ok'] for e in etapes)}/{len(etapes)}")]
+    if tableau is not None:
+        compteurs.append(("Élus", len(tableau)))
+
+    st.markdown(ui.tableau_de_bord(title, f"{type_label} · Code INSEE {code}", tuiles, etapes,
+                                   compteurs, sources).replace("\n", ""),
+                unsafe_allow_html=True)
+
+
+st.title("Dossier INSEE")
 
 # Mapping pour l'API INSEE (Uniquement les points d'entrée validés 200 OK)
 type_mapping = {
@@ -1730,65 +1744,17 @@ if data:
                 st.session_state.current_territory = row['CODE']
                 st.session_state.messages = []
 
-            st.header(row['TITLE'])
-            
             # --- ONGLET ---
             tab1, tab2, tab3 = st.tabs(["📌 Vue Générale", "🗺️ Analyse Cartographique (Communes)", "👥 Élus"])
 
             with tab1:
                 indicators = get_territory_indicators(row['CODE'], type_col)
                 
-                # --- EN-TÊTE MODERNISÉ ---
-                col_title, col_btns = st.columns([3, 1])
-                with col_title:
-                    st.markdown(f"""
-                    <div style="background-color: white; padding: 20px; border-radius: 12px; border-left: 8px solid #003366; box-shadow: 0 4px 6px rgba(0,0,0,0.05);">
-                        <h1 style='margin: 0; color: #003366; font-size: 2.2rem;'>{row['TITLE']}</h1>
-                        <p style='margin: 0; color: #6c757d; font-weight: 500;'>{label_type} | Code INSEE : <b>{row['CODE']}</b></p>
-                    </div>
-                    """, unsafe_allow_html=True)
-                with col_btns:
-                    prefix = "EPCI" if type_col in ["EPCI", "intercommunalites"] else ("COM" if type_col == "communes" else ("DEP" if type_col == "departements" else "REG"))
-                    url_insee = f"https://www.insee.fr/fr/statistiques/2011101?geo={prefix}-{row['CODE']}"
-                    st.link_button("📄 DOSSIER COMPLET INSEE", url_insee, use_container_width=True, icon="📄")
+                render_tableau(row['CODE'], type_col, row['TITLE'], label_type, indicators)
 
-                st.write("") # Spacer
-
-                # --- INDICATEURS CLÉS EN CARTES ---
-                m1, m2, m3, m4 = st.columns(4)
-                
-                with m1:
-                    with st.container(border=True):
-                        st.caption("👥 Population 2022")
-                        if 'Population' in indicators and not pd.isna(indicators['Population']):
-                            st.subheader(f"{int(indicators['Population']):,} hab.".replace(',', ' '))
-                        else: st.subheader("N/A")
-                
-                with m2:
-                    with st.container(border=True):
-                        st.caption("📍 Densité")
-                        if 'Densité (hab/km²)' in indicators and not pd.isna(indicators['Densité (hab/km²)']):
-                            st.subheader(f"{indicators['Densité (hab/km²)']} hab/km²")
-                        else: st.subheader("N/A")
-
-                with m3:
-                    with st.container(border=True):
-                        st.caption("💰 Revenu Médian (2021)")
-                        if 'Niveau de vie Médian (€)' in indicators and not pd.isna(indicators['Niveau de vie Médian (€)']):
-                            st.subheader(f"{int(indicators['Niveau de vie Médian (€)']):,} €".replace(',', ' '))
-                        else: st.subheader("N/A")
-
-                with m4:
-                    with st.container(border=True):
-                        st.caption("🚨 Taux de pauvreté")
-                        if 'Taux de pauvreté (%)' in indicators and not pd.isna(indicators['Taux de pauvreté (%)']):
-                            tp = indicators['Taux de pauvreté (%)']
-                            st.subheader(f"{tp}%")
-                            # Petite barre visuelle
-                            st.progress(min(tp / 30, 1.0)) # 30% est un seuil critique
-                        else: st.subheader("N/A")
-
-                st.write("")
+                prefix = "EPCI" if type_col in ["EPCI", "intercommunalites"] else ("COM" if type_col == "communes" else ("DEP" if type_col == "departements" else "REG"))
+                url_insee = f"https://www.insee.fr/fr/statistiques/2011101?geo={prefix}-{row['CODE']}"
+                st.link_button("📄 DOSSIER COMPLET INSEE", url_insee)
 
                 # --- CARTE ET IA (SECTION COLLABORATIVE) ---
                 c1, c2 = st.columns([3, 2])
@@ -1883,7 +1849,7 @@ if data:
                                 with st.chat_message("user"):
                                     st.markdown(prompt)
                                 with st.chat_message("assistant"):
-                                    with st.spinner("Récupération des données INSEE..."):
+                                    with chargement("Récupération des données INSEE..."):
                                         demographics = get_age_sex_structure(row['CODE'], type_col)
                                         ai_context = build_ai_context(row['CODE'], type_col, indicators)
                                         elus_context = build_elus_context(row['CODE'], type_col)
@@ -1904,7 +1870,7 @@ if data:
                 with b2: st.link_button("📊 Statistiques Locales Insee", "https://statistiques-locales.insee.fr/", use_container_width=True)
                 with b3:
                     if st.button("📥 Exporter le rapport (PDF)", use_container_width=True):
-                        with st.spinner("Génération du PDF..."):
+                        with chargement("Génération du PDF..."):
                             try:
                                 pdf_bytes = generate_insee_pdf(
                                     title=row['TITLE'],
