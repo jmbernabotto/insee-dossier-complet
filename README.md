@@ -2,6 +2,18 @@
 
 Permet d'interroger et de créer le dossier complet INSEE pour les territoires choisis.
 
+## Élus de la collectivité
+
+L'onglet **👥 Élus** liste les élus du territoire recherché, d'après le
+[Répertoire national des élus](https://www.data.gouv.fr/datasets/repertoire-national-des-elus-1) :
+conseillers municipaux (communes), communautaires (EPCI), départementaux, régionaux et
+d'arrondissement (Paris, Lyon, Marseille), y compris les collectivités à statut particulier.
+Le répertoire n'est pas exploité pour les arrondissements préfectoraux ni les communes déléguées.
+L'exécutif est affiché en tête et la liste est exportable en CSV. Les élus figurent aussi dans
+le rapport PDF et dans le contexte de l'assistant IA (« qui est le maire ? »). Les fichiers sont relus
+au plus une fois par 24 h ; l'application doit pouvoir joindre `www.data.gouv.fr` et
+`static.data.gouv.fr`.
+
 ## Assistant IA : OpenRouter
 
 L'assistant conversationnel s'appuie sur [OpenRouter](https://openrouter.ai), ce qui permet
