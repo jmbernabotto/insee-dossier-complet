@@ -2,6 +2,13 @@
 
 Permet d'interroger et de créer le dossier complet INSEE pour les territoires choisis.
 
+## Interface
+
+La vue générale est un « tableau de bord en points » (`ui.py`) : chiffres sur afficheur à
+points, frise des sources collectées, barres de points et mot d'état en trame. Le langage visuel
+reprend celui de l'Atelier de Public IA ; le code est propre à ce dépôt. Les couleurs sont
+définies dans `.streamlit/config.toml`.
+
 ## Élus de la collectivité
 
 L'onglet **👥 Élus** liste les élus du territoire recherché, d'après le
