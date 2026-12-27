@@ -12,6 +12,7 @@ import os
 import datetime
 from dotenv import load_dotenv
 import pynsee
+import elus
 
 load_dotenv()
 
@@ -1516,6 +1517,47 @@ def ask_llm(prompt, context_data, territory_name, demographics=None, history=Non
     except Exception as e:
         return f"Erreur lors de la génération : {e}"
 
+@st.cache_resource(ttl=86400, show_spinner=False)
+def load_rne(categorie):
+    """Garde en mémoire un fichier du RNE (volumineux) sans le recopier à chaque appel."""
+    return elus.charger_fichier(categorie)
+
+
+def render_elus(code, kind, title):
+    """Affiche les élus de la collectivité sélectionnée."""
+    st.subheader(f"Élus : {title}")
+    cible = elus.categorie_et_filtre(code, kind)
+    if cible is None:
+        st.info("Le Répertoire national des élus n'est pas exploité pour ce type de territoire.")
+        return
+
+    categorie, filtre = cible
+    if elus.precision(code, kind):
+        st.info(elus.precision(code, kind))
+    try:
+        with st.spinner("Chargement du Répertoire national des élus..."):
+            df, date_maj = load_rne(categorie)
+            extrait = filtre(df)
+            tableau = elus.mettre_en_forme(extrait) if not extrait.empty else None
+    except (requests.exceptions.RequestException, LookupError, ValueError) as e:
+        st.error(f"Impossible de lire le Répertoire national des élus : {e}")
+        return
+
+    if tableau is None:
+        st.warning("Aucun élu trouvé pour ce territoire dans le Répertoire national des élus.")
+        return
+
+    st.caption(f"{len(tableau)} élus — [Répertoire national des élus]({elus.DATASET_PAGE}), "
+               f"fichier du {date_maj}")
+    st.dataframe(tableau, use_container_width=True, hide_index=True)
+    st.download_button(
+        "⬇️ Télécharger la liste (CSV)",
+        data=tableau.to_csv(index=False, sep=";").encode("utf-8-sig"),
+        file_name=f"elus_{code}.csv",
+        mime="text/csv",
+    )
+
+
 st.title("📊 Dossier INSEE")
 
 # Mapping pour l'API INSEE (Uniquement les points d'entrée validés 200 OK)
@@ -1636,7 +1678,7 @@ if data:
             st.header(row['TITLE'])
             
             # --- ONGLET ---
-            tab1, tab2 = st.tabs(["📌 Vue Générale", "🗺️ Analyse Cartographique (Communes)"])
+            tab1, tab2, tab3 = st.tabs(["📌 Vue Générale", "🗺️ Analyse Cartographique (Communes)", "👥 Élus"])
 
             with tab1:
                 indicators = get_territory_indicators(row['CODE'], type_col)
@@ -1958,6 +2000,9 @@ if data:
                     
                     if m_choroplet:
                         st_folium(m_choroplet, width=1000, height=600, key="map_choropleth")
+
+            with tab3:
+                render_elus(row['CODE'], type_col, row['TITLE'])
 
         else:
             st.sidebar.warning("Aucun résultat.")
