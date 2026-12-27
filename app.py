@@ -122,12 +122,13 @@ APP_TITLE = get_secret("OPENROUTER_APP_NAME", "Dossier INSEE Expert")
 
 INSEE_KEY = get_secret("INSEE_API_KEY")
 
-SYSTEM_PROMPT = """Tu es un expert en démographie et géographie française, spécialisé dans l'analyse des données INSEE.
+SYSTEM_PROMPT = """Tu es un expert en démographie et géographie française, spécialisé dans l'analyse des données INSEE
+et des élus des collectivités.
 
 Instructions :
 1. Utilise toutes les données chiffrées fournies dans le message de l'utilisateur en priorité absolue.
 2. Si la question porte sur une précision géographique très fine (quartier, rue, carreaux de 200m), mentionne que l'utilisateur peut consulter la "Carte interactive (Carroyage 200m)" via le bouton dédié pour visualiser les données à l'échelle infra-communale.
-3. Avant de répondre que la donnée manque, vérifie toutes les rubriques fournies : population, territoire, revenus, pauvreté, démographie, âge et sexe.
+3. Avant de répondre que la donnée manque, vérifie toutes les rubriques fournies : population, territoire, revenus, pauvreté, démographie, âge, sexe et élus.
 4. Analyse les indicateurs de pauvreté et de niveau de vie pour donner un contexte social précis.
 5. Donne des réponses précises, analytiques et polies.
 6. N'invente jamais de chiffre : n'utilise que les valeurs présentes dans le message de l'utilisateur.
@@ -135,6 +136,9 @@ Instructions :
    logement, emploi…) n'y figure pas, dis-le explicitement. Ne renvoie vers le dossier complet
    de l'INSEE qu'en dernier recours, après avoir indiqué quelles données disponibles s'en rapprochent.
 7. Sois synthétique : va droit au chiffre demandé et à son interprétation.
+8. Pour toute question sur les élus (maire, président, adjoints, conseillers), réponds uniquement
+   à partir de la liste fournie, même si tes connaissances diffèrent, et indique la date du fichier.
+   Si la personne ou la fonction n'y figure pas, dis-le sans proposer de nom.
 """
 
 
@@ -1030,6 +1034,29 @@ def _pdf_section(pdf, title):
     pdf.ln(1)
 
 
+def _pdf_elus(pdf, code, kind):
+    """Ajoute la liste des élus au rapport PDF."""
+    tableau, date_maj, message = get_elus(code, kind)
+    total = f" ({len(tableau)})" if tableau is not None else ""
+    _pdf_section(pdf, f"Elus de la collectivite{total}")
+
+    pdf.set_text_color(108, 117, 125)
+    pdf.set_font("Helvetica", "I", 8)
+    if tableau is None:
+        pdf.multi_cell(190, 5, pdf_safe(message), new_x="LMARGIN", new_y="NEXT")
+        return
+
+    source = f"Source : Repertoire national des elus, fichier du {date_maj}."
+    note = elus.precision(code, kind)
+    pdf.multi_cell(190, 5, pdf_safe(f"{source} {note}" if note else source),
+                   new_x="LMARGIN", new_y="NEXT")
+    for i, (_, elu) in enumerate(tableau.iterrows()):
+        # Une ligne par fonction, le nom n'étant écrit que sur la première
+        for rang, fonction in enumerate(elu["Fonction"].split(" ; ")):
+            nom = f"{elu['Prénom']} {elu['Nom']}" if rang == 0 else ""
+            _pdf_row(pdf, nom, fonction, i % 2 == 0)
+
+
 def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messages=None):
     """Génère un rapport PDF multi-pages depuis les données INSEE et FILOSOFI."""
     from fpdf import FPDF
@@ -1267,6 +1294,9 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
             pdf.cell(48, 4, f"{pop_total:,}".replace(",", " "), ln=False, align="R")
             pdf.ln(7)
 
+    # ── SECTION ÉLUS ─────────────────────────────────────────────
+    _pdf_elus(pdf, code, _kind)
+
     # ── SECTION ANALYSE IA (si disponible) ───────────────────────
     if ai_messages:
         exchanges = [(m['content'], m['role']) for m in ai_messages
@@ -1296,7 +1326,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     pdf.multi_cell(190, 5,
         "Ce rapport a ete genere automatiquement a partir des donnees "
         "officielles de l'INSEE (FILOSOFI 2021, Recensement de la population 2022, "
-        "API Melodi). Pour acceder au dossier complet interactif avec graphiques et "
+        "API Melodi) et du Repertoire national des elus. Pour acceder au dossier complet interactif avec graphiques et "
         "tableaux detailles, consultez le lien en page 1.", fill=True)
 
     return pdf.output()
@@ -1331,7 +1361,8 @@ def prepare_llm_history(messages):
     return list(reversed(selected))
 
 
-def build_llm_messages(prompt, context_data, territory_name, demographics=None, history=None):
+def build_llm_messages(prompt, context_data, territory_name, demographics=None, history=None,
+                       elus_context=""):
     """Assemble les messages envoyés au modèle (système + contexte territorial)."""
     context_str = "\n".join([f"- {k}: {v}" for k, v in context_data.items()])
     demo_block = format_age_sex_context(demographics) if demographics else ""
@@ -1346,6 +1377,9 @@ Voici les données clés (issues des bases officielles INSEE / FILOSOFI) pour ce
     else:
         context_content += ("\nAucune donnée de répartition par âge ou par sexe n'est disponible "
                             "pour ce territoire : ne l'estime pas, indique-le à l'utilisateur.\n")
+
+    if elus_context:
+        context_content += f"\n{elus_context}\n"
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -1431,7 +1465,8 @@ def _iter_stream_chunks(response):
                 yield piece
 
 
-def stream_llm(prompt, context_data, territory_name, demographics=None, history=None):
+def stream_llm(prompt, context_data, territory_name, demographics=None, history=None,
+               elus_context=""):
     """Interroge le LLM via OpenRouter en streaming et rend la réponse au fil de l'eau.
 
     Le streaming évite les abandons du fournisseur amont sur les réponses longues :
@@ -1444,7 +1479,8 @@ def stream_llm(prompt, context_data, territory_name, demographics=None, history=
                "(ou dans votre fichier .env en local).")
         return
 
-    messages = build_llm_messages(prompt, context_data, territory_name, demographics, history)
+    messages = build_llm_messages(prompt, context_data, territory_name, demographics, history,
+                                  elus_context)
     model = st.session_state.get("llm_model", DEFAULT_MODEL)
 
     for attempt in range(2):
@@ -1483,14 +1519,16 @@ def stream_llm(prompt, context_data, territory_name, demographics=None, history=
             return
 
 
-def ask_llm(prompt, context_data, territory_name, demographics=None, history=None):
+def ask_llm(prompt, context_data, territory_name, demographics=None, history=None,
+            elus_context=""):
     """Version non streamée (repli) : renvoie la réponse complète en une fois."""
     if not OPENROUTER_KEY:
         return ("Erreur : clé API OpenRouter non configurée. "
                 "Ajoutez `OPENROUTER_API_KEY` dans les secrets Streamlit "
                 "(ou dans votre fichier .env en local).")
 
-    messages = build_llm_messages(prompt, context_data, territory_name, demographics, history)
+    messages = build_llm_messages(prompt, context_data, territory_name, demographics, history,
+                                  elus_context)
     try:
         r = _openrouter_request(messages, stream=False)
         if r.status_code != 200:
@@ -1523,30 +1561,47 @@ def load_rne(categorie):
     return elus.charger_fichier(categorie)
 
 
+def get_elus(code, kind):
+    """Élus d'un territoire, pour l'onglet, le rapport PDF et l'assistant IA.
+
+    Renvoie (tableau, date du fichier, message). Le tableau vaut None quand aucun élu
+    ne peut être affiché ; le message explique alors pourquoi.
+    """
+    cible = elus.categorie_et_filtre(code, kind)
+    if cible is None:
+        return None, "", "Le Répertoire national des élus n'est pas exploité pour ce type de territoire."
+
+    categorie, filtre = cible
+    try:
+        df, date_maj = load_rne(categorie)
+        extrait = filtre(df)
+        if extrait.empty:
+            return None, date_maj, "Aucun élu trouvé pour ce territoire dans le Répertoire national des élus."
+        return elus.mettre_en_forme(extrait), date_maj, ""
+    except (requests.exceptions.RequestException, LookupError, ValueError) as e:
+        print(f"Erreur RNE pour {kind} {code} : {e}")
+        return None, "", f"Impossible de lire le Répertoire national des élus : {e}"
+
+
+def build_elus_context(code, kind):
+    """Bloc « élus » transmis à l'assistant IA."""
+    tableau, date_maj, message = get_elus(code, kind)
+    if tableau is None:
+        return f"Liste des élus non disponible : {message} Ne cite aucun nom d'élu."
+    return elus.contexte_llm(tableau, date_maj, elus.precision(code, kind))
+
+
 def render_elus(code, kind, title):
     """Affiche les élus de la collectivité sélectionnée."""
     st.subheader(f"Élus : {title}")
-    cible = elus.categorie_et_filtre(code, kind)
-    if cible is None:
-        st.info("Le Répertoire national des élus n'est pas exploité pour ce type de territoire.")
+    with st.spinner("Chargement du Répertoire national des élus..."):
+        tableau, date_maj, message = get_elus(code, kind)
+    if tableau is None:
+        st.warning(message)
         return
 
-    categorie, filtre = cible
     if elus.precision(code, kind):
         st.info(elus.precision(code, kind))
-    try:
-        with st.spinner("Chargement du Répertoire national des élus..."):
-            df, date_maj = load_rne(categorie)
-            extrait = filtre(df)
-            tableau = elus.mettre_en_forme(extrait) if not extrait.empty else None
-    except (requests.exceptions.RequestException, LookupError, ValueError) as e:
-        st.error(f"Impossible de lire le Répertoire national des élus : {e}")
-        return
-
-    if tableau is None:
-        st.warning("Aucun élu trouvé pour ce territoire dans le Répertoire national des élus.")
-        return
-
     st.caption(f"{len(tableau)} élus — [Répertoire national des élus]({elus.DATASET_PAGE}), "
                f"fichier du {date_maj}")
     st.dataframe(tableau, use_container_width=True, hide_index=True)
@@ -1831,11 +1886,12 @@ if data:
                                     with st.spinner("Récupération des données INSEE..."):
                                         demographics = get_age_sex_structure(row['CODE'], type_col)
                                         ai_context = build_ai_context(row['CODE'], type_col, indicators)
+                                        elus_context = build_elus_context(row['CODE'], type_col)
                                     # Streaming : la réponse s'affiche au fil de l'eau
                                     response = st.write_stream(
                                         stream_llm(
                                             prompt, ai_context, row['TITLE'], demographics,
-                                            history=history
+                                            history=history, elus_context=elus_context
                                         )
                                     )
                             st.session_state.messages.append({"role": "assistant", "content": response})

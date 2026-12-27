@@ -57,6 +57,26 @@ class ElusLogicTest(unittest.TestCase):
         df = pd.DataFrame({"Libellé du secteur": ["Paris 1Er Secteur", "Paris 11Eme Secteur"]})
         self.assertEqual(list(filtre(df)["Libellé du secteur"]), ["Paris 1Er Secteur"])
 
+    def test_llm_context_names_the_mayor(self):
+        tableau = pd.DataFrame({
+            "Fonction": ["Maire", ""], "Nom": ["MARTIN", "ABEL"],
+            "Prénom": ["Line", "Paul"], "Sexe": ["F", "M"],
+        })
+        texte = elus.contexte_llm(tableau, "2026-11-20")
+        self.assertIn("- Maire : Line MARTIN", texte)
+        self.assertIn("(1 femmes, 1 hommes)", texte)
+        self.assertIn("Paul ABEL", texte)
+
+    def test_one_line_per_person(self):
+        df = pd.DataFrame({
+            "Nom de l'élu": ["CHANFI", "CHANFI", "CHANFI"],
+            "Prénom de l'élu": ["Bibi", "Bibi", "Bibi"],
+            "Date de naissance": ["1980-01-01", "1980-01-01", "1955-05-05"],
+            "Libellé de la fonction": ["Président de commission", "5ème Vice-président", ""],
+        })
+        res = elus.mettre_en_forme(df)
+        self.assertEqual(list(res["Fonction"]), ["5ème Vice-président ; Président de commission", ""])
+
 
 if __name__ == "__main__":
     unittest.main()

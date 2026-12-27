@@ -200,7 +200,45 @@ def mettre_en_forme(df):
     res = pd.DataFrame({titre: df[source].str.strip() for titre, source in colonnes.items()})
     if "Fonction" not in res.columns:
         res.insert(0, "Fonction", "")
+    # La date de naissance distingue les homonymes ; elle n'est pas affichée
+    try:
+        res["_naissance"] = df[_colonne(df, "date-de-naissance")]
+    except KeyError:
+        res["_naissance"] = ""
     res["_rang"] = res["Fonction"].map(_rang)
-    res = res.sort_values(["_rang", "Nom", "Prénom"]).drop(columns="_rang")
+    res = res.sort_values(["_rang", "Nom", "Prénom"])
+
+    # Le RNE peut répéter une personne, une ligne par fonction : on les réunit
+    personne = ["Nom", "Prénom", "_naissance"]
+    fonctions = res.groupby(personne, sort=False)["Fonction"].agg(
+        lambda s: " ; ".join(dict.fromkeys(f for f in s if f)))
+    res = res.drop_duplicates(personne).copy()
+    res["Fonction"] = fonctions.to_numpy()
+    res = res.drop(columns=["_rang", "_naissance"])
     ordre = ["Fonction", "Nom", "Prénom"]
     return res[ordre + [c for c in res.columns if c not in ordre]].reset_index(drop=True)
+
+
+def contexte_llm(tableau, date_maj, note=None):
+    """Liste des élus sous forme de texte pour le contexte de l'assistant IA.
+
+    Les élus exerçant une fonction sont détaillés ; les autres sont listés par leur nom.
+    """
+    def nom(ligne):
+        return f"{ligne['Prénom']} {ligne['Nom']}".strip()
+
+    lignes = [f"Élus de la collectivité — Répertoire national des élus, fichier du {date_maj} :"]
+    if note:
+        lignes.append(note)
+    total = f"Nombre d'élus : {len(tableau)}"
+    if "Sexe" in tableau.columns:
+        sexes = tableau["Sexe"].value_counts()
+        total += f" ({sexes.get('F', 0)} femmes, {sexes.get('M', 0)} hommes)"
+    lignes.append(total + ".")
+
+    avec_fonction = tableau[tableau["Fonction"] != ""]
+    lignes += [f"- {e['Fonction']} : {nom(e)}" for _, e in avec_fonction.iterrows()]
+    autres = [nom(e) for _, e in tableau[tableau["Fonction"] == ""].iterrows()]
+    if autres:
+        lignes.append("Élus sans fonction particulière : " + ", ".join(autres) + ".")
+    return "\n".join(lignes)
