@@ -239,7 +239,7 @@ def get_pynsee_indicators(commune_codes, indicator_type):
             return df if df is not None else None
 
         # --- RECENSEMENT (RP) ---
-        # Population Municipale (Source POPLEG via get_population pour 2022)
+        # Population municipale (geo.api.gouv.fr)
         if indicator_type.startswith("Population municipale"):
             try:
                 pop_data = load_pop_data_cached()
@@ -384,10 +384,27 @@ def get_filosofi_data(code, kind):
         
     return stats
 
-@st.cache_data
+@st.cache_data(ttl=86400)
 def load_pop_data_cached():
-    """Cache le téléchargement des données de population pynsee."""
-    return pynsee.get_population()
+    """Population et rattachements de toutes les communes, sans leurs contours.
+
+    Une seule requête à geo.api.gouv.fr : pynsee.get_population() télécharge la couche
+    géographique complète de l'IGN, ce qui ralentissait le premier chargement.
+    """
+    r = requests.get(
+        "https://geo.api.gouv.fr/communes"
+        "?fields=code,population,codeEpci,codeDepartement,codeRegion",
+        timeout=30,
+    )
+    r.raise_for_status()
+    colonnes = {
+        "code": "code_insee",
+        "population": "population",
+        "codeEpci": "codes_siren_des_epci",
+        "codeDepartement": "code_insee_du_departement",
+        "codeRegion": "code_insee_de_la_region",
+    }
+    return pd.DataFrame(r.json()).reindex(columns=list(colonnes)).rename(columns=colonnes)
 
 def get_territory_indicators(code, kind):
     """Récupère des indicateurs clés pour le territoire sélectionné."""
@@ -408,7 +425,7 @@ def get_territory_indicators(code, kind):
     
     api_kind = geo_mapping.get(kind)
     if api_kind:
-        # 1. Tentative avec pynsee (Source INSEE Officielle) - Version 2022 via get_population()
+        # 1. Populations légales de l'ensemble des communes (geo.api.gouv.fr)
         try:
             pop_data = load_pop_data_cached()
             if kind == "communes":
@@ -429,7 +446,7 @@ def get_territory_indicators(code, kind):
                 if match_pop > 0:
                     indicators['Population'] = int(match_pop)
         except Exception as e:
-            print(f"Erreur pynsee.get_population : {e}")
+            print(f"Erreur de lecture des populations : {e}")
 
         # 2. Fallback ou complément via geo.api.gouv.fr
         try:
@@ -1600,7 +1617,7 @@ def render_tableau(code, kind, title, type_label, indicators):
     population = 'Population' in indicators
     revenus = any(k in indicators for k in ('Niveau de vie Médian (€)', 'Taux de pauvreté (%)'))
     sources = [
-        ("Population et territoire", population, "pynsee, geo.api.gouv.fr"),
+        ("Population et territoire", population, "geo.api.gouv.fr"),
         ("Revenus et pauvreté", revenus, "INSEE FILOSOFI, API Melodi"),
         ("Âge et sexe", bool(structure),
          f"Recensement INSEE {structure.get('annee') or ''}".strip()),
@@ -1881,132 +1898,138 @@ if data:
                 else:
                     st.subheader(f"Carte des communes de : {row['TITLE']}")
                     
-                    # Configuration des indicateurs hiérarchisés
-                    INDICATORS_CONFIG = {
-                        "Recensement de la population (communes)": [
-                            "Densité de population (hab/km²)",
-                            "Indice de jeunesse",
-                            "Part de la population étrangère (%)",
-                            "Part des résidences principales (%)",
-                            "Part des appartements parmi les résidences principales (%)",
-                            "Part des familles monoparentales (%)",
-                            "Part des couples avec enfants (%)",
-                            "Part des actifs occupés de 15 ans ou plus utilisant la marche ou le vélo (%)",
-                            "Part des actifs occupés de 15 ans ou plus utilisant les transports en commun (%)",
-                            "Part des hommes actifs de 15 à 64 ans (%)",
-                            "Part des femmes actives de 15 à 64 ans (%)"
-                        ],
-                        "Filosofi 2021 (communes)": [
-                            "Niveau de vie des individus (€)",
-                            "Nombre d'individus au sens fiscal",
-                            "Part des logements sociaux (%)",
-                            "Part des ménages pauvres (%)",
-                            "Part des ménages propriétaires (%)",
-                            "Part des ménages d'une seule personne (%)",
-                            "Part des ménages de 5 personnes ou plus (%)",
-                            "Surface moyenne des logements (m²)"
-                        ],
-                        "Population municipale et origine (communes)": [
-                            "Population municipale",
-                            "Population municipale (femme)",
-                            "Population municipale (homme)",
-                            "Part de la population âgée de moins de 15 ans (%)",
-                            "Part de la population âgée de 65 ans ou plus (%)",
-                            "Part de la population née en France (%)"
-                        ]
-                    }
+                    # Streamlit exécute tous les onglets : sans ce bouton, les contours des
+                    # communes seraient chargés même sans ouvrir la carte.
+                    if st.button("🗺️ Afficher la carte communale"):
+                        st.session_state.carte_communes = row['CODE']
+
+                    if st.session_state.get("carte_communes") == row['CODE']:
+                        # Configuration des indicateurs hiérarchisés
+                        INDICATORS_CONFIG = {
+                            "Recensement de la population (communes)": [
+                                "Densité de population (hab/km²)",
+                                "Indice de jeunesse",
+                                "Part de la population étrangère (%)",
+                                "Part des résidences principales (%)",
+                                "Part des appartements parmi les résidences principales (%)",
+                                "Part des familles monoparentales (%)",
+                                "Part des couples avec enfants (%)",
+                                "Part des actifs occupés de 15 ans ou plus utilisant la marche ou le vélo (%)",
+                                "Part des actifs occupés de 15 ans ou plus utilisant les transports en commun (%)",
+                                "Part des hommes actifs de 15 à 64 ans (%)",
+                                "Part des femmes actives de 15 à 64 ans (%)"
+                            ],
+                            "Filosofi 2021 (communes)": [
+                                "Niveau de vie des individus (€)",
+                                "Nombre d'individus au sens fiscal",
+                                "Part des logements sociaux (%)",
+                                "Part des ménages pauvres (%)",
+                                "Part des ménages propriétaires (%)",
+                                "Part des ménages d'une seule personne (%)",
+                                "Part des ménages de 5 personnes ou plus (%)",
+                                "Surface moyenne des logements (m²)"
+                            ],
+                            "Population municipale et origine (communes)": [
+                                "Population municipale",
+                                "Population municipale (femme)",
+                                "Population municipale (homme)",
+                                "Part de la population âgée de moins de 15 ans (%)",
+                                "Part de la population âgée de 65 ans ou plus (%)",
+                                "Part de la population née en France (%)"
+                            ]
+                        }
                     
-                    cat_choice = st.selectbox("Catégorie", list(INDICATORS_CONFIG.keys()))
-                    indicator_choice = st.selectbox("Indicateur à afficher", INDICATORS_CONFIG[cat_choice])
+                        cat_choice = st.selectbox("Catégorie", list(INDICATORS_CONFIG.keys()))
+                        indicator_choice = st.selectbox("Indicateur à afficher", INDICATORS_CONFIG[cat_choice])
                     
-                    # On utilise st.status pour un feedback détaillé (Streamlit 1.24+)
-                    m_choroplet = None
-                    with st.status("Récupération des données en cours...", expanded=True) as status:
-                        status.write("⌛ Chargement des contours géographiques...")
-                        gdf_communes = get_communes_of_territory(row['CODE'], type_col)
+                        # On utilise st.status pour un feedback détaillé (Streamlit 1.24+)
+                        m_choroplet = None
+                        with st.status("Récupération des données en cours...", expanded=True) as status:
+                            status.write("⌛ Chargement des contours géographiques...")
+                            gdf_communes = get_communes_of_territory(row['CODE'], type_col)
                         
-                        if gdf_communes is not None:
-                            n_communes = len(gdf_communes)
-                            status.write(f"✅ {n_communes} communes trouvées.")
+                            if gdf_communes is not None:
+                                n_communes = len(gdf_communes)
+                                status.write(f"✅ {n_communes} communes trouvées.")
                             
-                            map_col = None
-                            legend_name = indicator_choice
-                            fill_color = "YlOrRd"
+                                map_col = None
+                                legend_name = indicator_choice
+                                fill_color = "YlOrRd"
                             
-                            # Logique de récupération des données
-                            if indicator_choice == "Densité de population (hab/km²)":
-                                map_col = "densite"
-                                legend_name = "Densité"
-                            elif indicator_choice == "Population municipale":
-                                map_col = "population"
-                            else:
-                                status.write(f"⌛ Interrogation de l'API Insee pour '{indicator_choice}'...")
-                                pynsee_df = get_pynsee_indicators(gdf_communes['code'].tolist(), indicator_choice)
-                                
-                                if pynsee_df is not None and not pynsee_df.empty:
-                                    status.write("✅ Données statistiques reçues.")
-                                    # Correction : OBS_VALUE_SEX si c'est un indicateur par sexe
-                                    v_col = 'OBS_VALUE_SEX' if 'OBS_VALUE_SEX' in pynsee_df.columns else 'OBS_VALUE'
-                                    pynsee_df = pynsee_df.rename(columns={v_col: 'val_pynsee', 'CODEGEO': 'code'})
-                                    pynsee_df = pynsee_df.drop_duplicates(subset=['code'])
-                                    gdf_communes = gdf_communes.merge(pynsee_df[['code', 'val_pynsee']], on='code', how='left')
-                                    map_col = "val_pynsee"
-                                    
-                                    if "Niveau de vie" in indicator_choice: fill_color = "YlGn"
-                                    elif "pauvres" in indicator_choice: fill_color = "RdPu"
+                                # Logique de récupération des données
+                                if indicator_choice == "Densité de population (hab/km²)":
+                                    map_col = "densite"
+                                    legend_name = "Densité"
+                                elif indicator_choice == "Population municipale":
+                                    map_col = "population"
                                 else:
-                                    st.warning(f"Indicateur '{indicator_choice}' non disponible ou API Insee saturée.")
-                            
-                            if map_col:
-                                status.write("⌛ Génération de la carte interactive...")
-                                # Suppression des lignes avec NaN
-                                gdf_plot = gdf_communes.dropna(subset=[map_col])
+                                    status.write(f"⌛ Interrogation de l'API Insee pour '{indicator_choice}'...")
+                                    pynsee_df = get_pynsee_indicators(gdf_communes['code'].tolist(), indicator_choice)
                                 
-                                if not gdf_plot.empty:
-                                    # Optimisation du centrage : on prend les limites globales
-                                    bounds = gdf_plot.total_bounds
-                                    center_lat = (bounds[1] + bounds[3]) / 2
-                                    center_lon = (bounds[0] + bounds[2]) / 2
+                                    if pynsee_df is not None and not pynsee_df.empty:
+                                        status.write("✅ Données statistiques reçues.")
+                                        # Correction : OBS_VALUE_SEX si c'est un indicateur par sexe
+                                        v_col = 'OBS_VALUE_SEX' if 'OBS_VALUE_SEX' in pynsee_df.columns else 'OBS_VALUE'
+                                        pynsee_df = pynsee_df.rename(columns={v_col: 'val_pynsee', 'CODEGEO': 'code'})
+                                        pynsee_df = pynsee_df.drop_duplicates(subset=['code'])
+                                        gdf_communes = gdf_communes.merge(pynsee_df[['code', 'val_pynsee']], on='code', how='left')
+                                        map_col = "val_pynsee"
                                     
-                                    m_choroplet = folium.Map(location=[center_lat, center_lon], zoom_start=9)
+                                        if "Niveau de vie" in indicator_choice: fill_color = "YlGn"
+                                        elif "pauvres" in indicator_choice: fill_color = "RdPu"
+                                    else:
+                                        st.warning(f"Indicateur '{indicator_choice}' non disponible ou API Insee saturée.")
+                            
+                                if map_col:
+                                    status.write("⌛ Génération de la carte interactive...")
+                                    # Suppression des lignes avec NaN
+                                    gdf_plot = gdf_communes.dropna(subset=[map_col])
+                                
+                                    if not gdf_plot.empty:
+                                        # Optimisation du centrage : on prend les limites globales
+                                        bounds = gdf_plot.total_bounds
+                                        center_lat = (bounds[1] + bounds[3]) / 2
+                                        center_lon = (bounds[0] + bounds[2]) / 2
                                     
-                                    # Export JSON une seule fois
-                                    geojson_data = gdf_plot.to_json()
+                                        m_choroplet = folium.Map(location=[center_lat, center_lon], zoom_start=9)
                                     
-                                    folium.Choropleth(
-                                        geo_data=geojson_data,
-                                        name="choropleth",
-                                        data=gdf_plot,
-                                        columns=["code", map_col],
-                                        key_on="feature.properties.code",
-                                        fill_color=fill_color,
-                                        fill_opacity=0.7,
-                                        line_opacity=0.2,
-                                        legend_name=legend_name,
-                                    ).add_to(m_choroplet)
+                                        # Export JSON une seule fois
+                                        geojson_data = gdf_plot.to_json()
                                     
-                                    tooltip = folium.features.GeoJson(
-                                        geojson_data,
-                                        style_function=lambda x: {'fillColor': '#ffffff', 'color':'#000000', 'fillOpacity': 0.1, 'weight': 0.1},
-                                        control=False,
-                                        highlight_function=lambda x: {'fillColor': '#000000', 'color':'#000000', 'fillOpacity': 0.5, 'weight': 0.1},
-                                        tooltip=folium.features.GeoJsonTooltip(
-                                            fields=['nom', 'code', map_col],
-                                            aliases=['Commune: ', 'Code: ', f'{legend_name}: '],
-                                            style=("background-color: white; color: #333333; font-family: arial; font-size: 12px; padding: 10px;")
+                                        folium.Choropleth(
+                                            geo_data=geojson_data,
+                                            name="choropleth",
+                                            data=gdf_plot,
+                                            columns=["code", map_col],
+                                            key_on="feature.properties.code",
+                                            fill_color=fill_color,
+                                            fill_opacity=0.7,
+                                            line_opacity=0.2,
+                                            legend_name=legend_name,
+                                        ).add_to(m_choroplet)
+                                    
+                                        tooltip = folium.features.GeoJson(
+                                            geojson_data,
+                                            style_function=lambda x: {'fillColor': '#ffffff', 'color':'#000000', 'fillOpacity': 0.1, 'weight': 0.1},
+                                            control=False,
+                                            highlight_function=lambda x: {'fillColor': '#000000', 'color':'#000000', 'fillOpacity': 0.5, 'weight': 0.1},
+                                            tooltip=folium.features.GeoJsonTooltip(
+                                                fields=['nom', 'code', map_col],
+                                                aliases=['Commune: ', 'Code: ', f'{legend_name}: '],
+                                                style=("background-color: white; color: #333333; font-family: arial; font-size: 12px; padding: 10px;")
+                                            )
                                         )
-                                    )
-                                    m_choroplet.add_child(tooltip)
-                                    status.update(label="✅ Analyse cartographique prête !", state="complete")
+                                        m_choroplet.add_child(tooltip)
+                                        status.update(label="✅ Analyse cartographique prête !", state="complete")
+                                    else:
+                                        status.update(label="⚠️ Aucune donnée statistique exploitable.", state="error")
                                 else:
-                                    status.update(label="⚠️ Aucune donnée statistique exploitable.", state="error")
+                                    status.update(label="⚠️ Échec de la récupération des données.", state="error")
                             else:
-                                status.update(label="⚠️ Échec de la récupération des données.", state="error")
-                        else:
-                            status.update(label="❌ Impossible de charger les communes.", state="error")
+                                status.update(label="❌ Impossible de charger les communes.", state="error")
                     
-                    if m_choroplet:
-                        st_folium(m_choroplet, width=1000, height=600, key="map_choropleth")
+                        if m_choroplet:
+                            st_folium(m_choroplet, width=1000, height=600, key="map_choropleth")
 
             with tab3:
                 render_elus(row['CODE'], type_col, row['TITLE'])
