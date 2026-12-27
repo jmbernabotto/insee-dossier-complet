@@ -1576,11 +1576,11 @@ def render_tableau(code, kind, title, type_label, indicators):
 
     pauvrete = indicators.get('Taux de pauvreté (%)')
     tuiles = [
-        ui.tuile("Population 2022", valeur('Population'), "hab."),
-        ui.tuile("Densité", valeur('Densité (hab/km²)', 1), "hab/km²"),
-        ui.tuile("Revenu médian (2021)", valeur('Niveau de vie Médian (€)'), "€"),
-        ui.tuile("Taux de pauvreté", valeur('Taux de pauvreté (%)', 1), "%",
-                 # 30 % est pris comme seuil critique : la barre est alors pleine
+        ui.tuile("Population 2022", valeur('Population'), "habitants"),
+        ui.tuile("Densité", valeur('Densité (hab/km²)', 1), "habitants au km²"),
+        ui.tuile("Revenu médian (2021)", valeur('Niveau de vie Médian (€)'), "euros par an"),
+        ui.tuile("Taux de pauvreté", valeur('Taux de pauvreté (%)', 1), "pour cent",
+                 # 30 % est pris comme seuil critique : la piste est alors pleine
                  None if pauvrete is None or pd.isna(pauvrete) else float(pauvrete) / 30),
     ]
 
@@ -1588,42 +1588,27 @@ def render_tableau(code, kind, title, type_label, indicators):
         structure = get_age_sex_structure(code, kind)
         tableau, date_maj, message = get_elus(code, kind)
 
+    blocs = []
+    tranches = [t for t in structure.get("tranches", []) if t["T"] is not None]
+    if tranches:
+        blocs.append(ui.colonnes("Population par tranche d'âge",
+                                 [(t["label"], t["T"]) for t in tranches]))
+    if tableau is not None:
+        femmes, hommes = (int((tableau.get("Sexe") == s).sum()) for s in ("F", "M"))
+        blocs.append(ui.jauges(f"{len(tableau)} élus", [("Femmes", femmes), ("Hommes", hommes)]))
+
     population = 'Population' in indicators
     revenus = any(k in indicators for k in ('Niveau de vie Médian (€)', 'Taux de pauvreté (%)'))
-    etapes = [
-        {"libelle": "Population et territoire", "ok": population,
-         "resume": "Effectif et surface du territoire" if population else "Données non disponibles"},
-        {"libelle": "Revenus et pauvreté", "ok": revenus,
-         "resume": "FILOSOFI, API Melodi" if revenus else "Données non disponibles"},
+    sources = [
+        ("Population et territoire", population, "pynsee, geo.api.gouv.fr"),
+        ("Revenus et pauvreté", revenus, "INSEE FILOSOFI, API Melodi"),
+        ("Âge et sexe", bool(structure),
+         f"Recensement INSEE {structure.get('annee') or ''}".strip()),
+        ("Élus", tableau is not None,
+         f"Répertoire national des élus, {date_maj}" if tableau is not None else message),
     ]
 
-    age = {"libelle": "Âge et sexe", "ok": bool(structure), "resume": "Données non disponibles"}
-    if structure:
-        tranches = [t for t in structure["tranches"] if t["T"] is not None]
-        total = sum(t["T"] for t in tranches) or 1
-        age["resume"] = f"Recensement {structure.get('annee') or ''}".strip()
-        age["detail"] = ui.barres("Population par tranche d'âge", [
-            (t["label"], t["T"], ui.nombre(t["T"])) for t in tranches
-        ]) if total > 1 else ""
-    etapes.append(age)
-
-    assemblee = {"libelle": "Élus", "ok": tableau is not None, "resume": message}
-    if tableau is not None:
-        assemblee["resume"] = f"Répertoire national des élus, fichier du {date_maj}"
-        femmes, hommes = (int((tableau.get("Sexe") == s).sum()) for s in ("F", "M"))
-        assemblee["detail"] = ui.barres("Composition de l'assemblée", [
-            ("Femmes", femmes, str(femmes)), ("Hommes", hommes, str(hommes))])
-    etapes.append(assemblee)
-
-    sources = [nom for nom, ok in (("geo.api.gouv.fr", population), ("INSEE FILOSOFI", revenus),
-                                   ("INSEE Recensement", bool(structure)),
-                                   ("Répertoire des élus", tableau is not None)) if ok]
-    compteurs = [("Sources lues", f"{sum(e['ok'] for e in etapes)}/{len(etapes)}")]
-    if tableau is not None:
-        compteurs.append(("Élus", len(tableau)))
-
-    st.markdown(ui.tableau_de_bord(title, f"{type_label} · Code INSEE {code}", tuiles, etapes,
-                                   compteurs, sources).replace("\n", ""),
+    st.markdown(ui.tableau_de_bord(title, f"{type_label} · Code INSEE {code}", tuiles, blocs, sources),
                 unsafe_allow_html=True)
 
 
@@ -1806,8 +1791,8 @@ if data:
                             folium.GeoJson(
                                 geojson_data, 
                                 style_function=lambda x: {
-                                    'fillColor': '#003366', 
-                                    'color': '#003366' if st.session_state.map_style == "Plan" else 'white', 
+                                    'fillColor': '#141416', 
+                                    'color': '#141416' if st.session_state.map_style == "Plan" else 'white', 
                                     'weight': 3, 
                                     'fillOpacity': 0.1
                                 }
