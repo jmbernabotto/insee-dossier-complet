@@ -1,8 +1,10 @@
-"""Habillage « Quiet paper » : papier gris chaud, cartes blanches, chiffres fins, un seul accent.
+"""La note de territoire : une colonne de lecture, les repères en marge.
 
 Tous les textes venus des API sont échappés avant d'être insérés dans le HTML.
 """
 from html import escape
+
+import charte
 
 
 def nombre(valeur, decimales=0):
@@ -10,135 +12,147 @@ def nombre(valeur, decimales=0):
     return f"{valeur:,.{decimales}f}".replace(",", "\u202f").replace(".", ",")
 
 
-def _carte(libelle, corps, classe=""):
-    return (f'<div class="qp-card {classe}"><div class="qp-label"><i aria-hidden="true"></i>'
-            f'{escape(libelle)}</div>{corps}</div>')
+def _largeur(valeur, maximum):
+    return f"{max(0, min(valeur / maximum, 1)):.1%}" if maximum else "0%"
 
 
-def _piste(part, accent=False):
-    classe = ' class="qp-accent"' if accent else ""
-    return (f'<span class="qp-track" aria-hidden="true">'
-            f'<i{classe} style="width:{max(0, min(part, 1)):.0%}"></i></span>')
+def entete(titre, sous_titre, sources):
+    """sources : (nom, disponible, détail) ; le dossier est complet si toutes le sont."""
+    manquantes = [nom for nom, ok, _ in sources if not ok]
+    etat = "partial" if manquantes else "done"
+    statut = f"Dossier partiel : il manque {', '.join(manquantes).lower()}." if manquantes else "Dossier complet."
+    return (f'<header class="note-head" data-state="{etat}"><h2>{escape(titre)}</h2>'
+            f'<p>{escape(sous_titre)}</p><p class="note-status">{escape(statut)}</p></header>')
 
 
-def tuile(libelle, texte, legende="", part=None):
-    """Carte d'indicateur. `texte` vaut None quand la donnée manque ; `part` va de 0 à 1."""
-    if texte is None:
-        return _carte(libelle, '<div class="qp-nd">Non disponible</div>')
-    corps = f'<div class="qp-number">{escape(texte)}</div><div class="qp-caption">{escape(legende)}</div>'
-    if part is not None:
-        corps += _piste(part, accent=True)
-    return _carte(libelle, corps)
+def sommaire(entrees):
+    """entrees : (ancre, libellé)."""
+    liens = "".join(f'<a href="#{escape(a)}" target="_self">{escape(t)}</a>' for a, t in entrees)
+    return f'<nav class="note-nav" aria-label="Sommaire">{liens}</nav>'
 
 
-def colonnes(titre, lignes):
-    """Histogramme en colonnes ; la plus haute prend l'accent. lignes : (libellé, valeur)."""
-    maximum = max((v for _, v in lignes), default=0) or 1
-    elements = []
-    for libelle, valeur in lignes:
-        classe = ' class="qp-accent"' if valeur == maximum else ""
-        elements.append(
-            f'<li><b>{escape(nombre(valeur))}</b><span class="qp-column" aria-hidden="true">'
-            f'<i{classe} style="height:{valeur / maximum:.0%}"></i></span>'
-            f'<small>{escape(libelle)}</small></li>'
-        )
-    return _carte(titre, f'<ul class="qp-columns">{"".join(elements)}</ul>', "qp-wide")
+def rubrique(ancre, titre, texte, legende, constat="", reperes=(), valeur=None):
+    """Un indicateur : constat et chiffre à gauche, territoires de comparaison en marge.
 
-
-def jauges(titre, lignes):
-    """Parts d'un total, une piste par ligne. lignes : (libellé, valeur)."""
-    total = sum(v for _, v in lignes) or 1
-    corps = "".join(
-        f'<li><div><span>{escape(libelle)}</span><b>{escape(nombre(v))} · {v / total:.0%}</b></div>'
-        f'{_piste(v / total)}</li>'
-        for libelle, v in lignes
-    )
-    return _carte(titre, f'<ul class="qp-gauges">{corps}</ul>')
-
-
-def tableau_de_bord(titre, sous_titre, tuiles, blocs, sources):
-    """Le dossier d'un territoire.
-
-    blocs : cartes issues de `colonnes` ou `jauges`.
-    sources : (nom, disponible, détail) ; le dossier est complet si toutes le sont.
+    `texte` vaut None quand la donnée manque. reperes : (nom, valeur, texte affiché) ;
+    `valeur` et celles des repères servent à dessiner les barres à la même échelle.
     """
-    complet = all(ok for _, ok, _ in sources)
-    etat, pastille = ("done", "Dossier complet") if complet else ("partial", "Dossier partiel")
+    if texte is None:
+        corps = '<p class="note-missing">Donnée non disponible pour ce territoire.</p>'
+        marge = ""
+    else:
+        phrase = f'<p class="note-finding">{escape(constat)}</p>' if constat else ""
+        corps = (f'{phrase}<p class="note-figure"><b>{escape(texte)}</b> '
+                 f'<span>{escape(legende)}</span></p>')
+        marge = ""
+        connus = [(n, v, t) for n, v, t in reperes if v is not None and v == v]
+        if connus and valeur is not None:
+            maximum = max([valeur] + [v for _, v, _ in connus])
+            lignes = "".join(
+                f'<li{classe}><span>{escape(n)}</span><b>{escape(t)}</b>'
+                f'<i aria-hidden="true" style="width:{_largeur(v, maximum)}"></i></li>'
+                for classe, n, v, t in [(' class="note-here"', "Ce territoire", valeur, texte)]
+                + [("", n, v, t) for n, v, t in connus]
+            )
+            marge = f'<ul class="note-marks">{lignes}</ul>'
+    return (f'<section class="note-row" id="{escape(ancre)}"><div><h3>{escape(titre)}</h3>{corps}</div>'
+            f'<aside>{marge}</aside></section>')
+
+
+def ages(ancre, parts, nom_repere="", parts_repere=None, constat=""):
+    """Une ligne par tranche d'âge ; le trait vertical marque le territoire de comparaison."""
+    parts_repere = parts_repere or {}
+    maximum = max(list(parts.values()) + list(parts_repere.values()), default=0)
+    lignes = ""
+    for libelle, part in parts.items():
+        repere = parts_repere.get(libelle)
+        trait, detail = "", ""
+        if repere is not None:
+            trait = f'<u style="left:{_largeur(repere, maximum)}"></u>'
+            detail = f'<small>{escape(nombre(repere, 1))} %</small>'
+        lignes += (f'<li><span>{escape(libelle)}</span><em aria-hidden="true">'
+                   f'<i style="width:{_largeur(part, maximum)}"></i>{trait}</em>'
+                   f'<b>{escape(nombre(part, 1))} %</b>{detail}</li>')
+    legende = (f'<p class="note-caption">Barre : ce territoire. Trait et second chiffre : '
+               f'{escape(nom_repere)}.</p>' if parts_repere else "")
+    phrase = f'<p class="note-finding">{escape(constat)}</p>' if constat else ""
+    return (f'<section class="note-block" id="{escape(ancre)}"><h3>Population par âge</h3>{phrase}'
+            f'<ul class="note-ages">{lignes}</ul>{legende}</section>')
+
+
+def elus(ancre, total, femmes, hommes):
     lignes = "".join(
-        f'<li data-ok="{"oui" if ok else "non"}"><i aria-hidden="true"></i><div>{escape(nom)}'
-        f'<small>{escape(detail)}</small></div><span>{"lu" if ok else "absent"}</span></li>'
+        f'<li><span>{nom}</span><em aria-hidden="true"><i style="width:{_largeur(v, total)}"></i></em>'
+        f'<b>{nombre(v)} · {round(100 * v / total) if total else 0} %</b></li>'
+        for nom, v in (("Femmes", femmes), ("Hommes", hommes))
+    )
+    return (f'<section class="note-block" id="{escape(ancre)}"><h3>Élus</h3>'
+            f'<p class="note-finding">{nombre(total)} élus recensés.</p>'
+            f'<ul class="note-ages">{lignes}</ul></section>')
+
+
+def liste_sources(sources):
+    lignes = "".join(
+        f'<li data-ok="{"oui" if ok else "non"}"><b>{escape(nom)}</b> : '
+        f'{escape(detail if ok else "donnée absente. " + detail)}</li>'
         for nom, ok, detail in sources
     )
-    lues = sum(ok for _, ok, _ in sources)
-    carte_sources = _carte(f"Sources · {lues}/{len(sources)}", f'<ul class="qp-sources">{lignes}</ul>')
-    return (f'<div class="qp-board" data-state="{etat}"><div class="qp-head"><div>'
-            f'<div class="qp-title">{escape(titre)}</div><div class="qp-caption">{escape(sous_titre)}</div></div>'
-            f'<span class="qp-chip">{pastille}</span></div>'
-            f'<div class="qp-grid">{"".join(tuiles)}</div>'
-            f'<div class="qp-grid qp-details">{"".join(blocs)}{carte_sources}</div></div>')
+    return f'<section class="note-block"><h3>Sources</h3><ul class="note-sources">{lignes}</ul></section>'
 
 
 def chargement(libelle):
     """Petites barres qui montent et descendent, à la place de la roue."""
-    return (f'<div class="qp-loader" role="status"><span aria-hidden="true">{"<i></i>" * 5}</span>'
+    return (f'<div class="note-loader" role="status"><span aria-hidden="true">{"<i></i>" * 5}</span>'
             f'<p>{escape(libelle)}</p></div>')
 
 
-CSS = """<style>
-.stApp { --tile:#f8f7f4; --ink:#141416; --muted:#6d6a63; --accent:#f68428;
-  --track:rgba(20,20,22,.07); --line:rgba(20,20,22,.08);
-  --shadow:0 0 0 1px rgba(20,20,22,.05), inset 0 1px 0 #fff, 0 22px 38px -30px rgba(40,34,20,.35), 0 2px 4px rgba(40,34,20,.04);
-  --mono:'Geist Mono',monospace; font-variant-numeric:tabular-nums; }
-.stApp h1 { font-weight:300; letter-spacing:-.04em; }
-[data-testid="stTabs"] [role="tablist"] { gap:4px; background:var(--tile); border-radius:99px; padding:4px; width:fit-content; max-width:100%; box-shadow:var(--shadow); }
-[data-testid="stTab"] { height:36px; border-radius:99px; padding:0 16px; }
-[data-testid="stTab"][aria-selected="true"] { background:var(--ink); }
-[data-testid="stTab"][aria-selected="true"] p { color:#fff !important; }
-[data-testid="stTabs"] .react-aria-SelectionIndicator { display:none; }
-
-.qp-board { display:flex; flex-direction:column; gap:14px; color:var(--ink); }
-.qp-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:10px; padding:4px 2px; }
-.qp-title { font-size:2rem; font-weight:300; letter-spacing:-.03em; line-height:1.15; }
-.qp-caption { font-family:var(--mono); font-size:.7rem; color:var(--muted); }
-.qp-chip { font-family:var(--mono); font-size:.7rem; font-weight:500; padding:5px 10px; border-radius:99px; background:var(--ink); color:#fff; }
-.qp-board[data-state="partial"] .qp-chip { background:var(--accent); color:var(--ink); }
-.qp-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; }
-.qp-details { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; }
-.qp-card { min-width:0; background:var(--tile); border-radius:24px; padding:18px 20px; box-shadow:var(--shadow); }
-.qp-wide { grid-column:1 / -1; }
-@media (max-width:720px) { .qp-details { grid-template-columns:minmax(0,1fr); } .qp-columns { gap:6px; } .stApp .qp-columns small { min-height:4em; } }
-.qp-label { display:flex; align-items:center; gap:8px; font-size:.82rem; color:var(--muted); margin-bottom:10px; }
-.qp-label i { width:6px; height:6px; border-radius:50%; background:var(--accent); }
-.qp-number { font-size:clamp(2rem,3.4vw,2.7rem); font-weight:300; letter-spacing:-.04em; line-height:1; margin-bottom:6px; white-space:nowrap; }
-.qp-nd { font-size:.9rem; color:var(--muted); padding:8px 0; }
-.qp-track { display:block; height:6px; border-radius:99px; background:var(--track); overflow:hidden; margin-top:10px; }
-.qp-track i { display:block; height:100%; border-radius:99px; background:var(--ink); }
-.qp-track i.qp-accent, .qp-column i.qp-accent { background:var(--accent); }
-.qp-board ul { list-style:none; margin:0 !important; padding:0 !important; }
-.qp-board li { margin:0 !important; padding:0 !important; }
-.qp-columns { display:flex; gap:10px; align-items:flex-end; }
-.qp-columns li { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; }
-.qp-columns b { font-family:var(--mono); font-size:.7rem; font-weight:400; }
-.qp-columns small { font-family:var(--mono); font-size:.62rem; color:var(--muted); text-align:center; line-height:1.3; min-height:2.6em; }
-.qp-column { display:flex; align-items:flex-end; width:100%; max-width:42px; height:110px; border-radius:8px; background:rgba(20,20,22,.05); overflow:hidden; }
-.qp-column i { display:block; width:100%; border-radius:8px; background:var(--ink); }
-.qp-gauges { display:flex; flex-direction:column; gap:14px; }
-.qp-gauges li > div { display:flex; justify-content:space-between; font-size:.85rem; }
-.qp-gauges b { font-family:var(--mono); font-size:.75rem; font-weight:400; }
-.qp-gauges .qp-track { margin-top:6px; height:8px; }
-.qp-sources li { display:flex; align-items:center; gap:12px; padding:8px 0 !important; border-bottom:1px solid var(--line); }
-.qp-sources li:last-child { border-bottom:0; }
-.qp-sources i { width:3px; height:28px; flex:none; border-radius:2px; background:var(--accent); }
-.qp-sources li[data-ok="non"] i { background:rgba(20,20,22,.14); }
-.qp-sources div { flex:1; min-width:0; font-size:.88rem; line-height:1.3; }
-.qp-sources small { display:block; font-size:.72rem; color:var(--muted); }
-.qp-sources span { font-family:var(--mono); font-size:.68rem; color:var(--muted); }
-.qp-loader { display:flex; flex-direction:column; align-items:center; gap:8px; padding:8px; }
-.qp-loader span { display:flex; align-items:flex-end; gap:3px; height:14px; }
-.qp-loader i { width:3px; height:100%; border-radius:2px; background:var(--accent); transform-origin:bottom; animation:qp-eq .9s ease-in-out infinite alternate; }
-.qp-loader i:nth-child(2) { animation-delay:-.6s; } .qp-loader i:nth-child(3) { animation-delay:-.2s; }
-.qp-loader i:nth-child(4) { animation-delay:-.75s; } .qp-loader i:nth-child(5) { animation-delay:-.4s; }
-.qp-loader p { margin:0; font-family:var(--mono); font-size:.72rem; }
-@keyframes qp-eq { from { transform:scaleY(.25); } to { transform:scaleY(1); } }
-@media (prefers-reduced-motion:reduce) { .qp-loader i { animation:none; } }
+CSS = f"""<style>
+.stApp {{ --blue:{charte.BLEU}; --orange:{charte.ORANGE}; --grey:{charte.GRIS};
+  --light:{charte.GRIS_CLAIR}; --soft:{charte.TEXTE_DOUX}; font-variant-numeric:tabular-nums; }}
+.stMainBlockContainer {{ max-width:960px; }}
+.stApp h1, .stApp h2, .stApp h3, .stApp h4 {{ color:var(--blue); font-weight:700; letter-spacing:-.01em; }}
+.note-head {{ border-bottom:3px solid var(--orange); padding-bottom:14px; }}
+.note-head h2 {{ font-size:2.2rem; line-height:1.15; padding:0 0 6px; }}
+.note-head p {{ margin:0; color:var(--soft); }}
+.note-head .note-status {{ font-size:.875rem; }}
+.note-head[data-state="partial"] .note-status {{ color:var(--blue); font-weight:700; }}
+.note-nav {{ display:flex; flex-wrap:wrap; gap:4px 20px; padding:4px 0; }}
+.note-nav a {{ color:var(--blue) !important; font-size:.9rem; font-weight:500; }}
+.note-row {{ display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:32px;
+  padding:22px 0; border-bottom:1px solid var(--light); scroll-margin-top:70px; }}
+.note-block {{ padding:22px 0; border-bottom:1px solid var(--light); scroll-margin-top:70px; }}
+.note-row h3, .note-block h3 {{ font-size:.95rem; color:var(--soft); font-weight:500; padding:0 0 6px; }}
+.stApp .note-finding {{ font-size:1.35rem; line-height:1.35; font-weight:700; color:var(--blue); margin:0 0 8px; }}
+.note-figure {{ margin:0; color:var(--soft); }}
+.note-figure b {{ font-size:2.4rem; font-weight:400; color:var(--blue); margin-right:6px; white-space:nowrap; }}
+.note-missing {{ color:var(--soft); margin:0; }}
+.stApp ul.note-marks, .stApp ul.note-ages, .stApp ul.note-sources {{ list-style:none; margin:0; padding:0; }}
+.stApp .note-marks li, .stApp .note-ages li {{ margin:0; padding:0; }}
+.stApp .note-marks li {{ display:grid; grid-template-columns:1fr auto; column-gap:12px; font-size:.875rem; margin-bottom:10px; }}
+.note-marks b {{ font-weight:500; }}
+.note-marks i {{ grid-column:1 / -1; height:5px; background:var(--grey); border-radius:2px; margin-top:3px; }}
+.note-marks .note-here i {{ background:var(--blue); }}
+.note-marks .note-here span {{ font-weight:700; }}
+.stApp .note-ages li {{ display:grid; grid-template-columns:9.5rem minmax(0,1fr) 4.2rem auto; gap:12px;
+  align-items:center; font-size:.875rem; margin-bottom:8px; }}
+.note-ages em {{ position:relative; display:block; height:12px; background:#f2f4f5; }}
+.note-ages i {{ display:block; height:100%; background:var(--blue); }}
+.note-ages u {{ position:absolute; top:-3px; bottom:-3px; width:3px; margin-left:-1px; background:var(--orange); }}
+.note-ages b {{ font-weight:700; text-align:right; white-space:nowrap; }}
+.note-ages small {{ font-size:.8rem; color:var(--soft); min-width:3.4rem; text-align:right; }}
+.note-caption {{ font-size:.8rem; color:var(--soft); margin:10px 0 0; }}
+.stApp .note-sources li {{ margin:0 0 4px; font-size:.875rem; }}
+@media (max-width:720px) {{
+  .note-row {{ grid-template-columns:minmax(0,1fr); gap:14px; }}
+  .note-head h2 {{ font-size:1.7rem; }}
+  .stApp .note-ages li {{ grid-template-columns:6.5rem minmax(0,1fr) 3.6rem auto; gap:8px; }}
+}}
+.note-loader {{ display:flex; flex-direction:column; align-items:center; gap:8px; padding:8px; }}
+.note-loader span {{ display:flex; align-items:flex-end; gap:3px; height:14px; }}
+.note-loader i {{ width:3px; height:100%; background:var(--orange); transform-origin:bottom; animation:note-eq .9s ease-in-out infinite alternate; }}
+.note-loader i:nth-child(2) {{ animation-delay:-.6s; }} .note-loader i:nth-child(3) {{ animation-delay:-.2s; }}
+.note-loader i:nth-child(4) {{ animation-delay:-.75s; }} .note-loader i:nth-child(5) {{ animation-delay:-.4s; }}
+.note-loader p {{ margin:0; font-size:.875rem; }}
+@keyframes note-eq {{ from {{ transform:scaleY(.25); }} to {{ transform:scaleY(1); }} }}
+@media (prefers-reduced-motion:reduce) {{ .note-loader i {{ animation:none; }} }}
 </style>"""
