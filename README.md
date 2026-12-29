@@ -45,6 +45,18 @@ ou une fusion) :
 python outils/maj_competences.py
 ```
 
+## Corpus
+
+L'onglet « Corpus » garde le texte des documents d'une collectivité : ceux trouvés sur ses sites
+officiels et sur ccomptes.fr (clé Exa), et vos fichiers (PDF, texte, Markdown). Les questions posées
+sont traitées à partir des passages les plus proches, cités avec le document et, pour un PDF lu
+directement, la page.
+
+- Les documents sont rangés dans `corpus_local/` (ou `CORPUS_DIR`), jamais dans le dépôt.
+- Beaucoup d'hébergements effacent leur disque : exportez le corpus, l'archive se réimporte.
+- Un document « confié » n'est envoyé au modèle que si vous cochez la case prévue.
+- Un PDF scanné, sans texte, n'est pas lu.
+
 ## Élus de la collectivité
 
 L'onglet **👥 Élus** liste les élus du territoire recherché, d'après le
