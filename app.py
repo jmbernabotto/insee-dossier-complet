@@ -13,13 +13,15 @@ import datetime
 from dotenv import load_dotenv
 import contextlib
 import pynsee
+import charte
 import elus
+import reperes
 import ui
 import web
 
 load_dotenv()
 
-st.set_page_config(page_title="Dossier INSEE Expert", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Dossier INSEE Expert", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown(ui.CSS, unsafe_allow_html=True)
 
@@ -135,7 +137,7 @@ def load_insee(endpt):
         st.error(f"Erreur de connexion INSEE : {e}")
         return []
 
-@st.cache_data
+@st.cache_data(show_spinner=False)
 def get_geo(code, kind, name):
     clean_code = str(code).strip()
     
@@ -341,7 +343,8 @@ def get_filosofi_data(code, kind):
         "EPCI": "EPCI",
         "intercommunalites": "EPCI",
         "departements": "DEP",
-        "regions": "REG"
+        "regions": "REG",
+        "france": "FRANCE",
     }
     prefix = prefix_map.get(kind)
     if not prefix: return {}
@@ -373,6 +376,9 @@ def get_filosofi_data(code, kind):
                     val = obs.get("measures", {}).get("OBS_VALUE_NIVEAU", {}).get("value")
                     if val is not None and not pd.isna(val):
                         stats[measure_map[measure_id]] = val
+                        annee = obs.get("dimensions", {}).get("TIME_PERIOD")
+                        if annee:
+                            stats['Année des revenus'] = str(annee)
         else:
             print(f"DEBUG: Melodi API error {r.status_code} for {prefix}-{code}")
             
@@ -399,13 +405,14 @@ def load_pop_data_cached():
     """
     r = requests.get(
         "https://geo.api.gouv.fr/communes"
-        "?fields=code,population,codeEpci,codeDepartement,codeRegion",
+        "?fields=code,population,surface,codeEpci,codeDepartement,codeRegion",
         timeout=30,
     )
     r.raise_for_status()
     colonnes = {
         "code": "code_insee",
         "population": "population",
+        "surface": "surface",
         "codeEpci": "codes_siren_des_epci",
         "codeDepartement": "code_insee_du_departement",
         "codeRegion": "code_insee_de_la_region",
@@ -480,6 +487,18 @@ def get_territory_indicators(code, kind):
                 indicators['Surface (ha)'] = 1170
                 indicators['Densité (hab/km²)'] = 2813.7
 
+    if 'Densité (hab/km²)' not in indicators:
+        colonne = {"communes": "code_insee", "EPCI": "codes_siren_des_epci",
+                   "intercommunalites": "codes_siren_des_epci",
+                   "departements": "code_insee_du_departement", "regions": "code_insee_de_la_region"}.get(kind)
+        try:
+            communes = load_pop_data_cached()
+            zone = communes[communes[colonne] == code].dropna(subset=["population", "surface"]) if colonne else None
+            if zone is not None and zone["surface"].sum() > 0:
+                indicators['Densité (hab/km²)'] = round(zone["population"].sum() / (zone["surface"].sum() / 100), 1)
+        except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+            print(f"Erreur de calcul de la densité : {e}")
+
     # Intégration des données FILOSOFI riches (Pauvreté, Revenus)
     # Fonctionne pour Communes, EPCI, Départements
     filo_stats = get_filosofi_data(code, kind)
@@ -549,6 +568,7 @@ def get_age_sex_structure(code, kind):
         "intercommunalites": "EPCI",
         "departements": "DEP",
         "regions": "REG",
+        "france": "FRANCE",
     }
     prefix = prefix_map.get(kind)
     if not prefix:
@@ -617,6 +637,9 @@ def get_age_sex_structure(code, kind):
                 target = totals if str(age).upper().lstrip("_") in ("T", "TOTAL") else \
                     rows.setdefault(age, {})
                 target[sex] = int(round(float(value)))
+
+            # Les autres codes d'âge recoupent ces tranches : ils fausseraient les parts
+            rows = reperes.tranches_disjointes(rows)
 
             tranches = []
             for age_code, values in rows.items():
@@ -726,12 +749,9 @@ def get_territory_centroid(code, kind):
 
 
 def pdf_safe(text):
-    """Remplace les caractères hors Latin-1 par des équivalents ASCII pour fpdf2/Helvetica."""
-    replacements = {"€": "EUR", "—": "-", "–": "-", "…": "...", "\u2019": "'", "\u2018": "'",
-                    "\u201c": '"', "\u201d": '"', "°": " deg", "²": "2", "³": "3"}
-    for char, repl in replacements.items():
-        text = str(text).replace(char, repl)
-    return unidecode(text)
+    """Retire ce que la police du PDF (Manrope latin) ne sait pas dessiner."""
+    text = str(text).replace("\u202f", "\u00a0").replace("\u2192", "->")
+    return "".join(c for c in text if ord(c) < 0x2500)
 
 
 @st.cache_data
@@ -744,7 +764,7 @@ def fetch_pdf_data(code, kind, insee_key):
 
     if prefix and insee_key:
         measure_map = {
-            'MED_SL':         'Niveau de vie median (EUR/an)',
+            'MED_SL':         'Niveau de vie médian (EUR/an)',
             'D1_SL':          'Niveau de vie D1 - 10pct les plus modestes (EUR/an)',
             'D9_SL':          'Niveau de vie D9 - 10pct les plus aises (EUR/an)',
             'IR_D9_D1_SL':    'Rapport interdecile D9/D1',
@@ -784,7 +804,7 @@ def fetch_pdf_data(code, kind, insee_key):
             if r.status_code == 200:
                 geo = r.json()
                 if 'surface' in geo:
-                    data['Surface (km2)'] = round(geo['surface'] / 100, 1)
+                    data['Surface (km²)'] = round(geo['surface'] / 100, 1)
                 if 'codesPostaux' in geo:
                     data['Code(s) postal(aux)'] = ', '.join(geo['codesPostaux'])
                 if 'codeDepartement' in geo:
@@ -922,7 +942,7 @@ def generate_map_image(code, kind, title):
         gdf_wm = gdf.to_crs(epsg=3857)
 
         fig, ax = plt.subplots(1, 1, figsize=(6, 4))
-        gdf_wm.plot(ax=ax, color='none', edgecolor='#003366', linewidth=2.5, zorder=2)
+        gdf_wm.plot(ax=ax, color='none', edgecolor=charte.BLEU, linewidth=2.5, zorder=2)
 
         # Fond de carte IGN Plan V2 (même source que dans l'app)
         try:
@@ -936,7 +956,7 @@ def generate_map_image(code, kind, title):
             cx.add_basemap(ax, source=IGN_PLAN, zoom="auto", attribution="")
         except Exception as e:
             print(f"Basemap IGN error (fallback sans fond): {e}")
-            gdf_wm.plot(ax=ax, color='#ccd9f0', edgecolor='#003366', linewidth=2, zorder=2)
+            gdf_wm.plot(ax=ax, color=charte.GRIS_CLAIR, edgecolor=charte.BLEU, linewidth=2, zorder=2)
 
         ax.set_axis_off()
         fig.patch.set_facecolor('white')
@@ -955,25 +975,25 @@ def generate_map_image(code, kind, title):
 
 def _pdf_row(pdf, label, value, fill, col_w=190):
     """Affiche une ligne label/valeur dans le PDF."""
-    GREY = (108, 117, 125)
+    GREY = charte.rvb(charte.TEXTE_DOUX)
     BLACK = (30, 30, 30)
     # Saut de page explicite si plus assez de place pour cette ligne
     if pdf.get_y() + 7 > pdf.h - pdf.b_margin:
         pdf.add_page()
     y = pdf.get_y()
-    bg = (245, 247, 250) if fill else (255, 255, 255)
+    bg = (242, 244, 245) if fill else (255, 255, 255)
     pdf.set_fill_color(*bg)
-    pdf.set_draw_color(220, 220, 220)
+    pdf.set_draw_color(*charte.rvb(charte.GRIS_CLAIR))
     pdf.rect(10, y, col_w, 7, 'FD')
     pdf.set_text_color(*GREY)
-    pdf.set_font("Helvetica", "", 8)
+    pdf.set_font(charte.POLICE, "", 8)
     pdf.set_xy(12, y + 1.5)
     pdf.cell(120, 4, pdf_safe(str(label))[:60], ln=False)
     pdf.set_text_color(*BLACK)
-    pdf.set_font("Helvetica", "B", 8)
+    pdf.set_font(charte.POLICE, "B", 8)
     try:
         if isinstance(value, float) and not np.isnan(value):
-            val_str = f"{value:,.2f}".replace(",", " ")
+            val_str = pdf_safe(ui.nombre(value, 0 if value.is_integer() else 1))
         elif isinstance(value, int):
             val_str = f"{value:,}".replace(",", " ")
         else:
@@ -987,7 +1007,7 @@ def _pdf_row(pdf, label, value, fill, col_w=190):
 
 def _pdf_section(pdf, title):
     """Affiche un bandeau de titre de section."""
-    BLUE = (0, 51, 102)
+    BLUE = charte.rvb(charte.BLEU)
     # Si moins de 25mm restants, passer à la page suivante
     # pour éviter un titre de section isolé en bas de page
     if pdf.get_y() + 25 > pdf.h - pdf.b_margin:
@@ -996,7 +1016,7 @@ def _pdf_section(pdf, title):
         pdf.ln(3)
     pdf.set_fill_color(*BLUE)
     pdf.set_text_color(255, 255, 255)
-    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_font(charte.POLICE, "B", 10)
     pdf.cell(0, 7, pdf_safe(f"  {title}"), ln=True, fill=True)
     pdf.ln(1)
 
@@ -1005,15 +1025,15 @@ def _pdf_elus(pdf, code, kind):
     """Ajoute la liste des élus au rapport PDF."""
     tableau, date_maj, message = get_elus(code, kind)
     total = f" ({len(tableau)})" if tableau is not None else ""
-    _pdf_section(pdf, f"Elus de la collectivite{total}")
+    _pdf_section(pdf, f"Élus de la collectivité{total}")
 
-    pdf.set_text_color(108, 117, 125)
-    pdf.set_font("Helvetica", "I", 8)
+    pdf.set_text_color(*charte.rvb(charte.TEXTE_DOUX))
+    pdf.set_font(charte.POLICE, "", 8)
     if tableau is None:
         pdf.multi_cell(190, 5, pdf_safe(message), new_x="LMARGIN", new_y="NEXT")
         return
 
-    source = f"Source : Repertoire national des elus, fichier du {date_maj}."
+    source = f"Source : Répertoire national des élus, fichier du {date_maj}."
     note = elus.precision(code, kind)
     pdf.multi_cell(190, 5, pdf_safe(f"{source} {note}" if note else source),
                    new_x="LMARGIN", new_y="NEXT")
@@ -1028,9 +1048,9 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     """Génère un rapport PDF multi-pages depuis les données INSEE et FILOSOFI."""
     from fpdf import FPDF
 
-    BLUE  = (0, 51, 102)
-    GREY  = (108, 117, 125)
-    LIGHT = (230, 236, 245)
+    BLUE  = charte.rvb(charte.BLEU)
+    GREY  = charte.rvb(charte.TEXTE_DOUX)
+    LIGHT = (242, 244, 245)
 
     # Données étendues (on reconstitue le kind technique depuis type_label)
     _label_to_kind = {
@@ -1044,16 +1064,20 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     extended = fetch_pdf_data(code, _kind, INSEE_KEY)
     # Fusion : indicators en priorité
     all_data = {**extended, **{k: v for k, v in indicators.items() if v is not None}}
+    for doublon, libelle in (("Niveau de vie Médian (€)", "Niveau de vie médian (EUR/an)"),
+                             ("Taux de pauvrete a 60pct (%)", "Taux de pauvreté (%)")):
+        if libelle in all_data:
+            all_data.pop(doublon, None)
 
     class ReportPDF(FPDF):
         def header(self):
-            self.set_fill_color(*BLUE)
-            self.rect(0, 0, 210, 12, 'F')
-            self.set_text_color(255, 255, 255)
-            self.set_font("Helvetica", "B", 9)
+            self.set_draw_color(*charte.rvb(charte.ORANGE))
+            self.line(10, 11, 200, 11)
+            self.set_text_color(*BLUE)
+            self.set_font(charte.POLICE, "B", 9)
             self.set_xy(10, 2)
             self.cell(130, 8, pdf_safe(f"DOSSIER INSEE - {title}"), ln=False)
-            self.set_font("Helvetica", "", 8)
+            self.set_font(charte.POLICE, "", 8)
             self.set_xy(140, 2)
             self.cell(60, 8, pdf_safe(f"Code : {code}  |  {type_label}"), ln=False, align="R")
             self.ln(14)
@@ -1063,67 +1087,60 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
             self.set_draw_color(*BLUE)
             self.line(10, self.get_y(), 200, self.get_y())
             self.set_text_color(*GREY)
-            self.set_font("Helvetica", "I", 7)
-            self.cell(95, 6, f"Source : INSEE - FILOSOFI 2021, Recensement de la population 2022", ln=False)
+            self.set_font(charte.POLICE, "", 7)
+            self.cell(95, 6, "Source : INSEE - FILOSOFI et recensement de la population (API Melodi)", ln=False)
             self.cell(95, 6, f"Page {self.page_no()}", align="R")
 
     pdf = ReportPDF()
+    fontes = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "fonts")
+    for style, graisse in (("", 400), ("B", 700)):
+        pdf.add_font(charte.POLICE, style, os.path.join(fontes, f"manrope-latin-{graisse}.ttf"))
     pdf.set_auto_page_break(auto=True, margin=18)
     pdf.add_page()
 
     # ── PAGE DE GARDE ──────────────────────────────────────────────
-    pdf.set_fill_color(*BLUE)
-    pdf.rect(0, 14, 210, 55, 'F')
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font("Helvetica", "B", 26)
+    pdf.set_text_color(*BLUE)
+    pdf.set_font(charte.POLICE, "B", 26)
     pdf.set_xy(10, 20)
     pdf.cell(0, 12, "DOSSIER STATISTIQUE", ln=True)
-    pdf.set_font("Helvetica", "B", 18)
+    pdf.set_font(charte.POLICE, "B", 18)
     pdf.set_x(10)
     pdf.cell(0, 10, pdf_safe(title), ln=True)
-    pdf.set_font("Helvetica", "", 11)
+    pdf.set_font(charte.POLICE, "", 11)
     pdf.set_x(10)
     pdf.cell(0, 7, pdf_safe(f"{type_label}  |  Code INSEE : {code}"), ln=True)
-    pdf.set_font("Helvetica", "I", 9)
+    pdf.set_font(charte.POLICE, "", 9)
     pdf.set_x(10)
-    pdf.cell(0, 6, f"Rapport genere le {datetime.date.today().strftime('%d/%m/%Y')}", ln=True)
+    pdf.cell(0, 6, f"Rapport généré le {datetime.date.today().strftime('%d/%m/%Y')}", ln=True)
     pdf.ln(6)
 
     # Lien dossier complet
-    pdf.set_text_color(0, 51, 102)
-    pdf.set_font("Helvetica", "U", 9)
+    pdf.set_text_color(*charte.rvb(charte.BLEU))
+    pdf.set_font(charte.POLICE, "", 9)
     pdf.set_x(10)
     pdf.cell(0, 6, "Consulter le dossier complet sur le site de l'INSEE", ln=True, link=url_insee)
     pdf.ln(6)
 
-    # ── BANDEAU 4 INDICATEURS CLÉS ─────────────────────────────────
-    KEY_METRICS = [
-        ("Population 2022", "Population", lambda v: f"{int(v):,} hab.".replace(",", " ")),
-        ("Densite", "Densité (hab/km²)", lambda v: f"{v} hab/km2"),
-        ("Revenu median", "Niveau de vie median (EUR/an)", lambda v: f"{int(v):,} EUR/an".replace(",", " ")),
-        ("Taux de pauvrete", "Taux de pauvreté (%)", lambda v: f"{v} %"),
-    ]
-    pdf.set_draw_color(*BLUE)
-    col_w = 46
-    y_band = pdf.get_y()
-    for i, (label, key, fmt) in enumerate(KEY_METRICS):
-        x = 10 + i * (col_w + 2)
-        pdf.set_fill_color(*LIGHT)
-        pdf.rect(x, y_band, col_w, 24, 'FD')
-        pdf.set_text_color(*GREY)
-        pdf.set_font("Helvetica", "", 7)
-        pdf.set_xy(x + 2, y_band + 2)
-        pdf.cell(col_w - 4, 4, label.upper())
-        val = all_data.get(key)
-        try:
-            display = pdf_safe(fmt(val)) if val is not None and not (isinstance(val, float) and np.isnan(val)) else "N/D"
-        except Exception:
-            display = "N/D"
+    # ── CONSTATS (mêmes phrases et repères qu'à l'écran) ─────────
+    note = build_note(code, _kind, indicators)
+    _pdf_section(pdf, "Les constats")
+    constats = [(l["titre"], l["texte"], l["legende"], l["constat"], l["reperes"])
+                for l in note["lignes"] if l["texte"] is not None]
+    for titre, texte, legende, phrase, reperes_pdf in constats:
+        if pdf.get_y() + 20 > pdf.h - pdf.b_margin:
+            pdf.add_page()
         pdf.set_text_color(*BLUE)
-        pdf.set_font("Helvetica", "B", 13)
-        pdf.set_xy(x + 2, y_band + 9)
-        pdf.cell(col_w - 4, 8, display)
-    pdf.ln(32)
+        pdf.set_font(charte.POLICE, "B", 10)
+        pdf.multi_cell(190, 5, pdf_safe(f"{titre} : {texte} {legende}"), new_x="LMARGIN", new_y="NEXT")
+        detail = " · ".join(f"{nom} : {valeur}" for nom, _, valeur in reperes_pdf)
+        pdf.set_text_color(*GREY)
+        pdf.set_font(charte.POLICE, "", 9)
+        pdf.multi_cell(190, 5, pdf_safe(f"{phrase} {detail}".strip()), new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(1)
+    if note["constat_age"]:
+        pdf.set_text_color(*BLUE)
+        pdf.set_font(charte.POLICE, "B", 10)
+        pdf.multi_cell(190, 5, pdf_safe(note["constat_age"]), new_x="LMARGIN", new_y="NEXT")
 
     # ── CARTE DU TERRITOIRE ───────────────────────────────────────
     map_img = generate_map_image(code, _kind, title)
@@ -1135,14 +1152,14 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
         # Sans y= explicite : fpdf2 place l'image et avance le curseur automatiquement
         pdf.image(map_img, x=(210 - map_w) / 2, w=map_w)
         pdf.set_text_color(*GREY)
-        pdf.set_font("Helvetica", "I", 7)
+        pdf.set_font(charte.POLICE, "", 7)
         pdf.cell(0, 4, pdf_safe(f"Carte du territoire : {title}"), ln=True, align="C")
         pdf.ln(4)
 
     # ── SECTION 1 : TERRITOIRE ────────────────────────────────────
-    _pdf_section(pdf, "1. Presentation du territoire")
+    _pdf_section(pdf, "1. Présentation du territoire")
     territoire_keys = [
-        "Population", "Densité (hab/km²)", "Surface (km2)",
+        "Population", "Densité (hab/km²)", "Surface (km²)",
         "Code(s) postal(aux)", "Departement (code)", "Region (code)", "Code Département",
     ]
     for i, k in enumerate(territoire_keys):
@@ -1150,30 +1167,20 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
             _pdf_row(pdf, k, all_data[k], i % 2 == 0)
 
     # ── SECTION 2 : COMPOSITION DÉMOGRAPHIQUE ────────────────────
-    demo_data = fetch_demographic_data(code, _kind)
-    _pdf_section(pdf, "2. Composition demographique (RP 2018)")
-    if demo_data:
-        # Ligne résumé hommes/femmes
-        if 'Part des hommes (%)' in demo_data and 'Part des femmes (%)' in demo_data:
-            _pdf_row(pdf, "Part des hommes (%)", demo_data['Part des hommes (%)'], True)
-            _pdf_row(pdf, "Part des femmes (%)", demo_data['Part des femmes (%)'], False)
-        if 'Indice de jeunesse' in demo_data:
-            _pdf_row(pdf, "Indice de jeunesse (pop<20ans / pop>=60ans)", demo_data['Indice de jeunesse'], True)
-        # Tranches d'âge
-        age_keys = ['Part 0-14 ans (%)', 'Part 15-29 ans (%)', 'Part 30-44 ans (%)',
-                    'Part 45-59 ans (%)', 'Part 60-74 ans (%)', 'Part 75-89 ans (%)', 'Part 90 ans et plus (%)']
-        for i, k in enumerate(age_keys):
-            if k in demo_data:
-                _pdf_row(pdf, k, demo_data[k], i % 2 == 0)
+    annee = note["structure"].get("annee") or ""
+    _pdf_section(pdf, f"2. Population par âge (recensement {annee})".replace(" )", ")"))
+    if note["parts_age"]:
+        for i, (tranche, part) in enumerate(note["parts_age"].items()):
+            _pdf_row(pdf, tranche, f"{ui.nombre(part, 1)} %", i % 2 == 0)
     else:
-        pdf.set_text_color(108, 117, 125)
-        pdf.set_font("Helvetica", "I", 8)
-        pdf.cell(0, 6, "  Donnees non disponibles pour ce territoire.", ln=True)
+        pdf.set_text_color(*GREY)
+        pdf.set_font(charte.POLICE, "", 8)
+        pdf.cell(0, 6, "  Données non disponibles pour ce territoire.", ln=True)
 
     # ── SECTION 3 : REVENUS & NIVEAU DE VIE ──────────────────────
-    _pdf_section(pdf, "3. Revenus et niveau de vie (FILOSOFI 2021)")
+    _pdf_section(pdf, "3. Revenus et niveau de vie (FILOSOFI)")
     revenus_keys = [
-        "Niveau de vie median (EUR/an)",
+        "Niveau de vie médian (EUR/an)",
         "Niveau de vie D1 - 10pct les plus modestes (EUR/an)",
         "Niveau de vie D9 - 10pct les plus aises (EUR/an)",
         "Rapport interdecile D9/D1",
@@ -1192,11 +1199,11 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
             found += 1
     if found == 0:
         pdf.set_text_color(*GREY)
-        pdf.set_font("Helvetica", "I", 8)
-        pdf.cell(0, 6, "  Donnees non disponibles pour ce territoire.", ln=True)
+        pdf.set_font(charte.POLICE, "", 8)
+        pdf.cell(0, 6, "  Données non disponibles pour ce territoire.", ln=True)
 
     # ── SECTION 4 : PAUVRETÉ ─────────────────────────────────────
-    _pdf_section(pdf, "4. Pauvrete et precarite (FILOSOFI 2021)")
+    _pdf_section(pdf, "4. Pauvreté et précarité (FILOSOFI)")
     pauvrete_keys = [
         "Taux de pauvreté (%)",
         "Taux de pauvrete a 60pct (%)",
@@ -1211,16 +1218,16 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
             found += 1
     if found == 0:
         pdf.set_text_color(*GREY)
-        pdf.set_font("Helvetica", "I", 8)
-        pdf.cell(0, 6, "  Donnees non disponibles pour ce territoire.", ln=True)
+        pdf.set_font(charte.POLICE, "", 8)
+        pdf.cell(0, 6, "  Données non disponibles pour ce territoire.", ln=True)
 
     # ── SECTION 5 : TOUTES LES AUTRES DONNÉES ────────────────────
     already_shown = set(territoire_keys + revenus_keys + pauvrete_keys +
-                        list(demo_data.keys()) + ["URL Dossier INSEE", "Surface (ha)"])
+                        ["URL Dossier INSEE", "Surface (ha)"])
     remaining = {k: v for k, v in all_data.items()
                  if k not in already_shown and v is not None}
     if remaining:
-        _pdf_section(pdf, "5. Donnees complementaires")
+        _pdf_section(pdf, "5. Données complémentaires")
         for i, (k, v) in enumerate(remaining.items()):
             _pdf_row(pdf, k, v, i % 2 == 0)
 
@@ -1234,11 +1241,11 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
             if y + 7 > pdf.h - pdf.b_margin:
                 pdf.add_page()
                 y = pdf.get_y()
-            pdf.set_fill_color(0, 51, 102)
-            pdf.set_draw_color(220, 220, 220)
+            pdf.set_fill_color(*charte.rvb(charte.BLEU))
+            pdf.set_draw_color(*charte.rvb(charte.GRIS_CLAIR))
             pdf.rect(10, y, 190, 6, 'FD')
             pdf.set_text_color(255, 255, 255)
-            pdf.set_font("Helvetica", "B", 8)
+            pdf.set_font(charte.POLICE, "B", 8)
             pdf.set_xy(12, y + 1)
             pdf.cell(140, 4, "Commune", ln=False)
             pdf.cell(48, 4, "Population", ln=False, align="R")
@@ -1251,11 +1258,11 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
             if pdf.get_y() + 8 > pdf.h - pdf.b_margin:
                 pdf.add_page()
             y = pdf.get_y()
-            pdf.set_fill_color(230, 236, 245)
-            pdf.set_draw_color(0, 51, 102)
+            pdf.set_fill_color(242, 244, 245)
+            pdf.set_draw_color(*charte.rvb(charte.BLEU))
             pdf.rect(10, y, 190, 7, 'FD')
-            pdf.set_text_color(0, 51, 102)
-            pdf.set_font("Helvetica", "B", 8)
+            pdf.set_text_color(*charte.rvb(charte.BLEU))
+            pdf.set_font(charte.POLICE, "B", 8)
             pdf.set_xy(12, y + 1.5)
             pdf.cell(140, 4, "TOTAL EPCI", ln=False)
             pdf.cell(48, 4, f"{pop_total:,}".replace(",", " "), ln=False, align="R")
@@ -1272,14 +1279,14 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
         if exchanges:
             pdf.add_page()
             _pdf_section(pdf, "6. Analyse de l'assistant IA")
-            pdf.set_font("Helvetica", "", 8)
+            pdf.set_font(charte.POLICE, "", 8)
             pdf.set_text_color(30, 30, 30)
             for content, role in exchanges:
-                prefix_label = "Question : " if role == "user" else "Reponse : "
-                pdf.set_font("Helvetica", "B", 8)
+                prefix_label = "Question : " if role == "user" else "Réponse : "
+                pdf.set_font(charte.POLICE, "B", 8)
                 pdf.set_x(10)
                 pdf.cell(0, 5, pdf_safe(prefix_label), ln=True)
-                pdf.set_font("Helvetica", "", 8)
+                pdf.set_font(charte.POLICE, "", 8)
                 pdf.set_x(14)
                 pdf.multi_cell(186, 5, pdf_safe(strip_markdown(content)))
                 pdf.ln(2)
@@ -1287,14 +1294,14 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     # ── NOTE DE BAS DE RAPPORT ────────────────────────────────────
     pdf.ln(6)
     pdf.set_fill_color(*LIGHT)
-    pdf.set_text_color(0, 51, 102)
-    pdf.set_font("Helvetica", "I", 8)
+    pdf.set_text_color(*charte.rvb(charte.BLEU))
+    pdf.set_font(charte.POLICE, "", 8)
     pdf.set_x(10)
     pdf.multi_cell(190, 5,
-        "Ce rapport a ete genere automatiquement a partir des donnees "
-        "officielles de l'INSEE (FILOSOFI 2021, Recensement de la population 2022, "
-        "API Melodi) et du Repertoire national des elus. Pour acceder au dossier complet interactif avec graphiques et "
-        "tableaux detailles, consultez le lien en page 1.", fill=True)
+        "Ce rapport a été généré automatiquement a partir des donnees "
+        "officielles de l'INSEE (FILOSOFI et recensement de la population, "
+        "API Melodi) et du Répertoire national des élus. Pour accéder au dossier complet interactif avec graphiques et "
+        "tableaux détaillés, consultez le lien en page 1.", fill=True)
 
     return pdf.output()
 
@@ -1580,7 +1587,7 @@ def render_elus(code, kind, title):
                f"fichier du {date_maj}")
     st.dataframe(tableau, use_container_width=True, hide_index=True)
     st.download_button(
-        "⬇️ Télécharger la liste (CSV)",
+        "Télécharger la liste (CSV)",
         data=tableau.to_csv(index=False, sep=";").encode("utf-8-sig"),
         file_name=f"elus_{code}.csv",
         mime="text/csv",
@@ -1598,48 +1605,129 @@ def chargement(libelle):
         zone.empty()
 
 
-def render_tableau(code, kind, title, type_label, indicators):
-    """Vue d'ensemble d'un territoire : indicateurs, sources collectées et compteurs."""
-    def valeur(cle, decimales=0):
-        v = indicators.get(cle)
-        return None if v is None or pd.isna(v) else ui.nombre(float(v), decimales)
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_references(code, kind):
+    """Territoires de comparaison, du plus proche au plus large."""
+    if kind not in ("communes", "EPCI", "intercommunalites", "departements", "regions"):
+        return []
+    try:
+        communes = load_pop_data_cached()
+    except requests.exceptions.RequestException as e:
+        print(f"Erreur de lecture des communes : {e}")
+        communes = None
 
-    pauvrete = indicators.get('Taux de pauvreté (%)')
-    tuiles = [
-        ui.tuile("Population 2022", valeur('Population'), "habitants"),
-        ui.tuile("Densité", valeur('Densité (hab/km²)', 1), "habitants au km²"),
-        ui.tuile("Revenu médian (2021)", valeur('Niveau de vie Médian (€)'), "euros par an"),
-        ui.tuile("Taux de pauvreté", valeur('Taux de pauvreté (%)', 1), "pour cent",
-                 # 30 % est pris comme seuil critique : la piste est alors pleine
-                 None if pauvrete is None or pd.isna(pauvrete) else float(pauvrete) / 30),
-    ]
+    cibles = []
+    departement = None if communes is None else reperes.departement_principal(communes, code, kind)
+    if departement:
+        nom = f"Département {departement}"
+        try:
+            r = requests.get(f"https://geo.api.gouv.fr/departements/{departement}", timeout=10)
+            r.raise_for_status()
+            nom = r.json().get("nom", nom)
+        except (requests.exceptions.RequestException, ValueError) as e:
+            print(f"Erreur nom du département {departement} : {e}")
+        cibles.append((nom, "le département", departement, "departements"))
+    cibles.append(("France", "la France", "FM", "france"))
 
-    with chargement("Collecte des données..."):
-        structure = get_age_sex_structure(code, kind)
+    references = []
+    for nom, designation, code_ref, kind_ref in cibles:
+        stats = get_filosofi_data(code_ref, kind_ref)
+        structure = get_age_sex_structure(code_ref, kind_ref)
+        references.append({
+            "nom": nom,
+            "designation": designation,
+            "densite": None if communes is None else reperes.densite(
+                communes, departement if kind_ref == "departements" else None),
+            "pauvrete": stats.get(reperes.PAUVRETE),
+            "niveau_de_vie": stats.get(reperes.NIVEAU_DE_VIE),
+            "age": reperes.part_65_et_plus(structure),
+            "parts_age": reperes.parts_age(structure),
+        })
+    return references
+
+
+def build_note(code, kind, indicators):
+    """Chiffres, constats et repères partagés par l'écran et le PDF."""
+    structure = get_age_sex_structure(code, kind)
+    references = get_references(code, kind)
+
+    millesime = indicators.get("Année des revenus")
+    millesime = f" ({millesime})" if millesime else ""
+    lignes = []
+    for cle, champ, titre, legende, decimales in (
+        ("niveau_de_vie", reperes.NIVEAU_DE_VIE, f"Niveau de vie médian{millesime}", "euros par an", 0),
+        ("pauvrete", reperes.PAUVRETE, f"Taux de pauvreté{millesime}", "% de la population", 1),
+        ("densite", reperes.DENSITE, "Densité", "habitants au km²", 1),
+    ):
+        valeur = indicators.get(champ)
+        valeur = None if valeur is None or pd.isna(valeur) else float(valeur)
+        lignes.append({
+            "ancre": cle.replace("_", "-"),
+            "titre": titre,
+            "legende": legende,
+            "valeur": valeur,
+            "texte": None if valeur is None else ui.nombre(valeur, decimales),
+            "constat": reperes.constat(cle, valeur, [(r["designation"], r[cle]) for r in references]),
+            "reperes": [(r["nom"], r[cle], ui.nombre(r[cle], decimales))
+                        for r in references if r[cle] is not None],
+        })
+
+    part = reperes.part_65_et_plus(structure)
+    constat_age = ""
+    if part is not None:
+        comparaison = reperes.constat("age", part, [(r["designation"], r["age"]) for r in references])
+        constat_age = f"{ui.nombre(part, 1)} % de 65 ans ou plus. {comparaison}".strip()
+    proche = next((r for r in references if r["parts_age"]), None)
+
+    return {
+        "structure": structure,
+        "lignes": lignes,
+        "parts_age": reperes.parts_age(structure),
+        "constat_age": constat_age,
+        "nom_repere": proche["nom"] if proche else "",
+        "parts_repere": proche["parts_age"] if proche else {},
+    }
+
+
+def render_note(code, kind, title, type_label, indicators):
+    """La note de territoire : en-tête, sommaire puis une rubrique par indicateur."""
+    with chargement("Collecte des données et des repères..."):
+        note = build_note(code, kind, indicators)
         tableau, date_maj, message = get_elus(code, kind)
 
-    blocs = []
-    tranches = [t for t in structure.get("tranches", []) if t["T"] is not None]
-    if tranches:
-        blocs.append(ui.colonnes("Population par tranche d'âge",
-                                 [(t["label"], t["T"]) for t in tranches]))
-    if tableau is not None:
-        femmes, hommes = (int((tableau.get("Sexe") == s).sum()) for s in ("F", "M"))
-        blocs.append(ui.jauges(f"{len(tableau)} élus", [("Femmes", femmes), ("Hommes", hommes)]))
-
-    population = 'Population' in indicators
-    revenus = any(k in indicators for k in ('Niveau de vie Médian (€)', 'Taux de pauvreté (%)'))
+    population = indicators.get('Population')
+    revenus = any(k in indicators for k in (reperes.NIVEAU_DE_VIE, reperes.PAUVRETE))
+    annee = note["structure"].get('annee') or ''
     sources = [
-        ("Population et territoire", population, "geo.api.gouv.fr"),
-        ("Revenus et pauvreté", revenus, "INSEE FILOSOFI, API Melodi"),
-        ("Âge et sexe", bool(structure),
-         f"Recensement INSEE {structure.get('annee') or ''}".strip()),
+        ("Population et territoire", population is not None, "geo.api.gouv.fr"),
+        ("Revenus et pauvreté", revenus, f"INSEE FILOSOFI {indicators.get('Année des revenus', '')}, API Melodi"),
+        ("Âge et sexe", bool(note["structure"]), f"Recensement INSEE {annee}".strip()),
         ("Élus", tableau is not None,
          f"Répertoire national des élus, {date_maj}" if tableau is not None else message),
     ]
 
-    st.markdown(ui.tableau_de_bord(title, f"{type_label} · Code INSEE {code}", tuiles, blocs, sources),
+    habitants = "" if population is None else f" · {ui.nombre(population)} habitants"
+    st.markdown(ui.entete(title, f"{type_label} · Code INSEE {code}{habitants}", sources),
                 unsafe_allow_html=True)
+
+    entrees = [(l["ancre"], l["titre"].split(" (")[0]) for l in note["lignes"]]
+    if note["parts_age"]:
+        entrees.append(("age", "Âges"))
+    if tableau is not None:
+        entrees.append(("elus", "Élus"))
+    st.markdown(ui.sommaire(entrees), unsafe_allow_html=True)
+
+    blocs = [ui.rubrique(l["ancre"], l["titre"], l["texte"], l["legende"], l["constat"],
+                         l["reperes"], l["valeur"]) for l in note["lignes"]]
+    if note["parts_age"]:
+        blocs.append(ui.ages("age", note["parts_age"], note["nom_repere"],
+                             note["parts_repere"], note["constat_age"]))
+    if tableau is not None:
+        femmes, hommes = (int((tableau.get("Sexe") == s).sum()) for s in ("F", "M"))
+        blocs.append(ui.elus("elus", len(tableau), femmes, hommes))
+    blocs.append(ui.liste_sources(sources))
+    st.markdown("".join(blocs), unsafe_allow_html=True)
+    return note
 
 
 st.title("Dossier INSEE")
@@ -1656,7 +1744,7 @@ type_mapping = {
 }
 
 # --- SÉLECTION DU MODÈLE (OpenRouter) ---
-with st.sidebar.expander("🤖 Modèle IA (OpenRouter)", expanded=not OPENROUTER_KEY):
+with st.sidebar.expander("Modèle IA (OpenRouter)", expanded=not OPENROUTER_KEY):
     if not OPENROUTER_KEY:
         st.error("Clé `OPENROUTER_API_KEY` manquante dans les secrets Streamlit (ou le fichier .env).")
 
@@ -1702,7 +1790,8 @@ with st.sidebar.expander("🤖 Modèle IA (OpenRouter)", expanded=not OPENROUTER
     st.slider("Température", 0.0, 1.0, 0.3, 0.1, key="llm_temperature")
     st.caption(f"Modèle actif : `{st.session_state['llm_model']}`")
 
-label_type = st.sidebar.selectbox("Type", list(type_mapping.keys()))
+col_type, col_recherche = st.columns([1, 2])
+label_type = col_type.selectbox("Type de territoire", list(type_mapping.keys()))
 type_col = type_mapping[label_type]
 data = load_insee(type_col)
 
@@ -1735,7 +1824,13 @@ if data:
     # Clé de recherche normalisée (sans accents, sans tirets)
     df['SEARCH_KEY'] = df['TITLE'].apply(lambda x: unidecode(str(x)).lower().replace('-', ' '))
     
-    search = st.sidebar.text_input("Rechercher")
+    search = col_recherche.text_input("Rechercher un territoire", placeholder="Nom ou code INSEE")
+    if not search:
+        st.markdown(
+            "Saisissez un nom ou un code pour ouvrir la note du territoire : niveau de vie, pauvreté, "
+            "densité et âges, situés par rapport au département et à la France, puis les élus, "
+            "la carte et un assistant pour interroger les chiffres."
+        )
     if search:
         # Normalisation de la saisie utilisateur
         search_norm = unidecode(search).lower().replace('-', ' ')
@@ -1751,7 +1846,7 @@ if data:
             res['is_exact'] = (res['SEARCH_KEY'] == search_norm) | (res['CODE'] == search)
             res = res.sort_values(by='is_exact', ascending=False).head(10)
             
-            sel = st.sidebar.selectbox("Choisir", res['DISPLAY'].tolist())
+            sel = st.selectbox("Résultats", res['DISPLAY'].tolist())
             row = res[res['DISPLAY'] == sel].iloc[0]
             
             # Reset conversation if territory changes
@@ -1760,29 +1855,28 @@ if data:
                 st.session_state.messages = []
 
             # --- ONGLET ---
-            tab1, tab2, tab3 = st.tabs(["📌 Vue Générale", "🗺️ Analyse Cartographique (Communes)", "👥 Élus"])
+            tab1, tab2, tab3 = st.tabs(["Note", "Carte des communes", "Liste des élus"])
 
             with tab1:
                 indicators = get_territory_indicators(row['CODE'], type_col)
                 
-                render_tableau(row['CODE'], type_col, row['TITLE'], label_type, indicators)
+                note = render_note(row['CODE'], type_col, row['TITLE'], label_type, indicators)
 
                 prefix = "EPCI" if type_col in ["EPCI", "intercommunalites"] else ("COM" if type_col == "communes" else ("DEP" if type_col == "departements" else "REG"))
                 url_insee = f"https://www.insee.fr/fr/statistiques/2011101?geo={prefix}-{row['CODE']}"
-                st.link_button("📄 DOSSIER COMPLET INSEE", url_insee)
 
                 # --- CARTE ET IA (SECTION COLLABORATIVE) ---
-                c1, c2 = st.columns([3, 2])
+                c1, c2 = st.container(), st.container()
                 
                 with c1:
-                    with st.container(border=True):
+                    with st.container():
                         # Sélecteur de vue compact sur la même ligne que le titre
                         col_map_title, col_map_toggle = st.columns([3, 1])
                         with col_map_title:
-                            st.markdown("#### 📍 Cartographie")
+                            st.markdown("#### Le territoire")
                         with col_map_toggle:
                             # Utilisation du paramètre 'key' pour une synchronisation automatique et immédiate
-                            st.toggle("🛰️ Satellite", key='map_is_satellite')
+                            st.toggle("Vue satellite", key='map_is_satellite')
                         
                         st.session_state.map_style = "Satellite" if st.session_state.map_is_satellite else "Plan"
 
@@ -1821,8 +1915,8 @@ if data:
                             folium.GeoJson(
                                 geojson_data, 
                                 style_function=lambda x: {
-                                    'fillColor': '#141416', 
-                                    'color': '#141416' if st.session_state.map_style == "Plan" else 'white', 
+                                    'fillColor': charte.BLEU, 
+                                    'color': charte.BLEU if st.session_state.map_style == "Plan" else 'white', 
                                     'weight': 3, 
                                     'fillOpacity': 0.1
                                 }
@@ -1831,9 +1925,9 @@ if data:
                             st_folium(m, width=None, height=450, returned_objects=[], key="map_main", use_container_width=True)
                 
                 with c2:
-                    with st.container(border=True):
-                        st.markdown("#### 💬 Assistant IA Expert")
-                        st.caption("Analysez les données avec l'IA")
+                    with st.container():
+                        st.markdown("#### Interroger les chiffres")
+                        st.caption("Les réponses sont rédigées par l'IA à partir des données du dossier.")
                         st.checkbox(
                             "Inclure les derniers échanges",
                             value=False,
@@ -1861,7 +1955,20 @@ if data:
                                 with st.chat_message(message["role"]):
                                     st.markdown(message["content"])
 
-                        if prompt := st.chat_input(f"Question sur {row['TITLE']}"):
+                        sujets = {"niveau-de-vie": ("Niveau de vie", "le niveau de vie"),
+                                  "pauvrete": ("Pauvreté", "la pauvreté"), "densite": ("Densité", "la densité")}
+                        suggestions = [sujets[l["ancre"]] for l in note["lignes"] if l["texte"] is not None]
+                        if note["parts_age"]:
+                            suggestions.append(("Âges", "la structure par âge"))
+                        choisie = None
+                        if suggestions:
+                            st.caption("Faire commenter un chiffre :")
+                            for colonne, (libelle, sujet) in zip(st.columns(len(suggestions)), suggestions):
+                                if colonne.button(libelle, use_container_width=True):
+                                    choisie = f"Commente {sujet} de ce territoire à partir des données disponibles."
+
+                        saisie = st.chat_input(f"Question sur {row['TITLE']}")
+                        if prompt := choisie or saisie:
                             history = (
                                 list(st.session_state.messages)
                                 if st.session_state.get("llm_include_history")
@@ -1900,13 +2007,15 @@ if data:
                             st.session_state.messages.append({"role": "assistant", "content": response + sources})
 
                 st.divider()
-                # Boutons utilitaires en bas
-                b1, b2, b3 = st.columns(3)
+                st.markdown("#### Aller plus loin")
+                b0, b1, b2, b3 = st.columns(4)
+                with b0:
+                    st.link_button("Dossier complet INSEE", url_insee, use_container_width=True)
                 with b1:
-                    st.link_button("🗺️ Outil Insee - Carte Carroyée", "https://www.insee.fr/fr/outil-interactif/7737357/map.html", use_container_width=True, help=f"Dans la barre de recherche de l'outil, tapez : {row['TITLE']}")
-                with b2: st.link_button("📊 Statistiques Locales Insee", "https://statistiques-locales.insee.fr/", use_container_width=True)
+                    st.link_button("Carte carroyée INSEE", "https://www.insee.fr/fr/outil-interactif/7737357/map.html", use_container_width=True, help=f"Dans la barre de recherche de l'outil, tapez : {row['TITLE']}")
+                with b2: st.link_button("Statistiques locales", "https://statistiques-locales.insee.fr/", use_container_width=True)
                 with b3:
-                    if st.button("📥 Exporter le rapport (PDF)", use_container_width=True):
+                    if st.button("Exporter en PDF", type="primary", use_container_width=True):
                         with chargement("Génération du PDF..."):
                             try:
                                 pdf_bytes = generate_insee_pdf(
@@ -1918,7 +2027,7 @@ if data:
                                     ai_messages=st.session_state.get("messages", [])
                                 )
                                 st.download_button(
-                                    label="⬇️ Télécharger le rapport PDF",
+                                    label="Télécharger le PDF",
                                     data=bytes(pdf_bytes),
                                     file_name=f"dossier_insee_{row['CODE']}.pdf",
                                     mime="application/pdf",
@@ -1935,7 +2044,7 @@ if data:
                     
                     # Streamlit exécute tous les onglets : sans ce bouton, les contours des
                     # communes seraient chargés même sans ouvrir la carte.
-                    if st.button("🗺️ Afficher la carte communale"):
+                    if st.button("Afficher la carte communale"):
                         st.session_state.carte_communes = row['CODE']
 
                     if st.session_state.get("carte_communes") == row['CODE']:
@@ -1989,7 +2098,7 @@ if data:
                             
                                 map_col = None
                                 legend_name = indicator_choice
-                                fill_color = "YlOrRd"
+                                fill_color = "Blues"
                             
                                 # Logique de récupération des données
                                 if indicator_choice == "Densité de population (hab/km²)":
@@ -2010,8 +2119,6 @@ if data:
                                         gdf_communes = gdf_communes.merge(pynsee_df[['code', 'val_pynsee']], on='code', how='left')
                                         map_col = "val_pynsee"
                                     
-                                        if "Niveau de vie" in indicator_choice: fill_color = "YlGn"
-                                        elif "pauvres" in indicator_choice: fill_color = "RdPu"
                                     else:
                                         st.warning(f"Indicateur '{indicator_choice}' non disponible ou API Insee saturée.")
                             
@@ -2051,7 +2158,7 @@ if data:
                                             tooltip=folium.features.GeoJsonTooltip(
                                                 fields=['nom', 'code', map_col],
                                                 aliases=['Commune: ', 'Code: ', f'{legend_name}: '],
-                                                style=("background-color: white; color: #333333; font-family: arial; font-size: 12px; padding: 10px;")
+                                                style=("background-color: white; color: #333333; font-family: sans-serif; font-size: 13px; padding: 10px;")
                                             )
                                         )
                                         m_choroplet.add_child(tooltip)
@@ -2070,4 +2177,4 @@ if data:
                 render_elus(row['CODE'], type_col, row['TITLE'])
 
         else:
-            st.sidebar.warning("Aucun résultat.")
+            st.warning("Aucun territoire ne correspond à cette recherche.")

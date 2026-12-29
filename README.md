@@ -4,11 +4,13 @@ Permet d'interroger et de créer le dossier complet INSEE pour les territoires c
 
 ## Interface
 
-Style « Quiet paper » (`ui.py`) : fond gris chaud, cartes blanches, chiffres fins, légendes en
-chasse fixe et un seul accent orange, d'après le modèle
-[paper-widgets](https://uberdesigner.ai/t/paper-widgets). Le thème est dans
-`.streamlit/config.toml`. Les polices Geist (licence SIL OFL, voir `static/fonts/LICENSE`) sont
-servies par l'application : aucun appel à un service de polices externe.
+La « note de territoire » : une colonne de lecture, un constat par indicateur et, en marge, le
+département et la France. Les constats sont calculés par des règles (`reperes.py`), jamais rédigés
+par le modèle de langage. Pour un EPCI à cheval sur plusieurs départements, la comparaison porte sur
+le plus peuplé. L'écran et le PDF partagent les mêmes constats et les jetons de `charte.py`
+(couleurs de la charte Public IA), recopiés dans `.streamlit/config.toml`. La police Manrope
+(licence SIL OFL, voir `static/fonts/LICENSE`) est servie par l'application : aucun appel à un
+service de polices externe.
 
 ## Élus de la collectivité
 
