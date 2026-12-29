@@ -226,6 +226,12 @@ def _mettre_en_page(donnees, densite):
     for p in (donnees.get("projets") or [])[:nb_projets]:
         y = _texte(pdf, MARGE, y, LARGEUR,
                    f"Fonds vert {p['annee']} : {couper(p['nom'], longueur)} ({euros(p['montant'])})", 8, puce="•")
+    rapport = donnees.get("rapport")
+    if rapport:
+        ligne = f"Rapport d'activité {rapport['annee']} : {couper(rapport['auteur'], 70)} (lien)"
+        debut = y
+        y = _texte(pdf, MARGE, y, LARGEUR, ligne, 8, puce="•")
+        pdf.link(MARGE, debut, LARGEUR, y - debut, rapport["url"])
     marches = donnees.get("marches")
     if marches is None:
         y = _texte(pdf, MARGE, y, LARGEUR, "Marchés publics non consultés.", 7.5, doux=True)
@@ -256,7 +262,7 @@ def _mettre_en_page(donnees, densite):
 
     _texte(pdf, MARGE, BAS + 3, LARGEUR,
            "Sources : INSEE, annuaire de l'administration, Répertoire national des élus, OFGL, BANATIC, "
-           "Fonds vert, Caisse des Dépôts, DECP. Données ouvertes à vérifier avant la séance.", 6.5, doux=True)
+           "Fonds vert, Caisse des Dépôts, DECP, sites officiels. Données ouvertes à vérifier avant la séance.", 6.5, doux=True)
     return pdf, y
 
 

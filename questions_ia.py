@@ -11,7 +11,7 @@ CONSIGNE = """Tu aides un consultant de Public IA à préparer une séance avec 
 d'une collectivité française, sur l'intelligence artificielle et les données.
 Propose 4 questions d'ouverture à leur poser.
 Règles :
-- appuie chaque question sur un élément précis des données fournies (chiffre, compétence, projet, marché) ;
+- appuie chaque question sur un élément précis des données fournies (chiffre, compétence, projet, marché, rapport d'activité) ;
 - n'invente aucun fait, et ne prête à la collectivité aucune intention absente des données ;
 - relie la question à un usage possible des données ou de l'IA, ou à un risque à maîtriser ;
 - ton respectueux, sans jugement sur la gestion ; une seule phrase, 200 caractères au plus ;
@@ -44,6 +44,10 @@ def resume(donnees):
                for p in (donnees.get("projets") or [])[:8]]
     lignes += [f"Marché numérique {m['date'][:4]} : {fiche.couper(m['objet'], 160)} ({fiche.euros(m['montant'])})"
                for m in [m for m in donnees.get("marches") or [] if m["numerique"]][:8]]
+    rapport = donnees.get("rapport")
+    if rapport and rapport["passages"]:
+        lignes.append(f"Extraits du rapport d'activité {rapport['annee']} de {rapport['auteur']} :")
+        lignes += [f"- {fiche.couper(p, 300)}" for p in rapport["passages"]]
     return "\n".join(lignes)
 
 

@@ -10,6 +10,7 @@ import streamlit as st
 
 import fiche
 import questions_ia
+import rapports
 import seance
 import ui
 import web
@@ -22,6 +23,11 @@ _finances = st.cache_data(ttl=JOUR, show_spinner=False)(seance.finances)
 _fonds_vert = st.cache_data(ttl=JOUR, show_spinner=False)(seance.fonds_vert)
 _programmes = st.cache_data(ttl=JOUR, show_spinner=False)(seance.programmes)
 _publications = st.cache_data(ttl=JOUR, show_spinner=False)(seance.publications)
+
+
+@st.cache_data(ttl=JOUR, show_spinner=False)
+def _rapports(_cle, nom, site):
+    return rapports.chercher(_cle, nom, site)
 
 
 @st.cache_data(ttl=JOUR, show_spinner=False)
@@ -99,7 +105,18 @@ def _departements_region(code, kind, communes):
     return tuple(sorted(membres["code_insee_du_departement"].dropna().unique()))
 
 
-def donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get_elus, siren_marches):
+def _auteurs_rapports(code, kind, communes, contact):
+    """[(nom, site)] : la collectivité et, pour une commune, son intercommunalité."""
+    auteurs = [(contact["nom"], contact["site"])] if contact and contact["site"] else []
+    siren = _siren_epci(code, kind, communes) if kind == "communes" else ""
+    if siren:
+        epci = _essayer(lambda: _annuaire(siren, "EPCI", ()))
+        if epci and epci["site"]:
+            auteurs.append((epci["nom"], epci["site"]))
+    return auteurs
+
+
+def donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get_elus, siren_marches, cle_exa=None):
     """Rassemble ce que la fiche affiche ; les lectures sont celles, en cache, du dossier."""
     contact = _essayer(lambda: _annuaire(code, kind, _departements_region(code, kind, communes)))
     siren = code if kind in seance.EPCI else (contact or {}).get("siren", "")
@@ -127,6 +144,16 @@ def donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get
     if note["constat_age"]:
         constats.append(note["constat_age"])
 
+    rapport = None
+    if cle_exa:
+        for nom, site in _auteurs_rapports(code, kind, communes, contact):
+            trouves = _essayer(lambda: _rapports(cle_exa, nom, site))
+            if trouves and trouves["activite"]:
+                dernier = trouves["activite"][0]
+                rapport = {"auteur": nom, "annee": dernier["annee"], "url": dernier["url"],
+                           "passages": trouves["passages"]}
+                break
+
     projets = _essayer(lambda: _fonds_vert(code, kind), [])
     marches = None
     if siren and siren == siren_marches:
@@ -138,7 +165,7 @@ def donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get
         "groupement": groupement,
         "programmes": _essayer(lambda: _programmes(code, kind), []),
         "projets": sorted(projets, key=lambda p: (p["annee"], p["montant"] or 0), reverse=True),
-        "marches": marches,
+        "marches": marches, "rapport": rapport,
     }
 
 
@@ -262,6 +289,31 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
                     f"{organisation['total']} jeux de données publiés.")
         st.markdown("\n".join(f"- {_lien(t, u)} ({d})" for t, u, d in organisation["jeux"]))
 
+    def annuels():
+        if not contact or not contact["site"]:
+            st.write("Site officiel inconnu : les rapports ne peuvent pas être cherchés.")
+            return
+        if not cle_exa:
+            st.markdown(f"Ils sont publiés sur le {_lien('site officiel', contact['site'])}. Avec une clé Exa, "
+                        "ils sont cherchés et listés ici.")
+            return
+        for nom, site in _auteurs_rapports(code, kind, communes, contact):
+            trouves = _rapports(cle_exa, nom, site)
+            st.markdown(f"**{_texte(nom)}**")
+            documents_trouves = trouves["activite"] + trouves["services"]
+            if documents_trouves:
+                st.markdown("\n".join(
+                    f"- {_lien(d['titre'], d['url'])}{' (' + d['annee'] + ')' if d['annee'] else ''}"
+                    for d in documents_trouves))
+            else:
+                st.write("Aucun rapport annuel trouvé sur son site.")
+            if trouves["index"]:
+                st.markdown(_lien("Page des rapports d'activité", trouves["index"]))
+            if trouves["passages"]:
+                with st.expander(f"Numérique et données dans le rapport {trouves['activite'][0]['annee']}"):
+                    st.markdown("\n".join(f"- {_texte(p)}" for p in trouves["passages"]))
+        st.caption("Recherche Exa limitée aux sites officiels ; la liste peut être incomplète.")
+
     def documents():
         liens = [("Dossier complet INSEE", "https://www.insee.fr/fr/statistiques/2011101?geo="
                   f"{ {'communes': 'COM', 'departements': 'DEP', 'regions': 'REG'}.get(kind, 'EPCI')}-{code}"),
@@ -292,6 +344,7 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
     for nom, fonction in (("Contacts", contacts), ("Finances", finances), ("Compétences", competences),
                           ("Marchés publics", marches), ("Projets et programmes", projets),
                           ("Données publiées par la collectivité", publications),
+                          ("Rapports d'activité et rapports annuels", annuels),
                           ("Documents à consulter", documents)):
         _rubrique(nom, fonction)
 
@@ -304,7 +357,7 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
         if st.session_state.get("seance_fiche") == code:
             with st.spinner("Mise en page de la fiche..."):
                 donnees = donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get_elus,
-                                        st.session_state.get("seance_marches"))
+                                        st.session_state.get("seance_marches"), cle_exa)
             if avec_ia:
                 with st.spinner("Rédaction des questions par l'IA..."):
                     try:

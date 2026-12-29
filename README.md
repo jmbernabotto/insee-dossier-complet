@@ -24,6 +24,10 @@ L'onglet rassemble, à partir de sources ouvertes : coordonnées (annuaire de l'
 finances (OFGL), compétences intercommunales (BANATIC), marchés publics (DECP consolidées), projets
 du Fonds vert, programmes nationaux, jeux publiés sur data.gouv.fr et liens vers les documents.
 
+Avec une clé Exa (`EXA_API_KEY`), il cherche aussi sur le site officiel les rapports d'activité et les
+rapports annuels (eau, déchets, développement durable), et relève ce que le dernier rapport d'activité
+dit du numérique. Ces passages alimentent les questions rédigées par l'IA.
+
 L'application doit pouvoir joindre `api-lannuaire.service-public.gouv.fr`, `data.ofgl.fr`,
 `tabular-api.data.gouv.fr`, `opendata.caissedesdepots.fr` et `static.data.gouv.fr`. Les marchés
 publics sont lus dans un fichier d'environ 280 Mo, téléchargé à la demande, au plus une fois par jour.
