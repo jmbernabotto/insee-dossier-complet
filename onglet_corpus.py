@@ -106,7 +106,9 @@ def _contenu(dossier, territoire, titre, documents):
         nom = _lien(doc["titre"], doc["url"]) if doc["url"] else _texte(doc["titre"])
         pages = sum(1 for p in doc["pages"] if p["page"])
         details = [doc["categorie"], doc["annee"], f"{pages} pages" if pages else "sans pagination",
-                   "confié" if doc["confie"] else ""]
+                   "confié" if doc["confie"] else "",
+                   # Une page qui ne fait que pointer vers le document n'apporte rien au corpus
+                   "texte très court, à vérifier" if sum(len(p["texte"]) for p in doc["pages"]) < 1000 else ""]
         ligne.markdown(f"{nom}  \n{' · '.join(d for d in details if d)}")
         if bouton.button("Retirer", key=f"retirer_{territoire}_{doc['id']}"):
             corpus.supprimer(dossier, territoire, doc["id"])
