@@ -226,8 +226,9 @@ def telecharger(url, chemin):
 
 # --- Marchés publics (DECP) ------------------------------------------------------
 
-# Familles CPV du numérique : logiciels, services informatiques, matériel, télécommunications
-CPV_NUMERIQUE = ("30", "32", "48", "64", "72")
+# Codes CPV du numérique : matériel informatique (302), réseaux (32), logiciels (48),
+# télécommunications (642) et services informatiques (72). Copieurs et courrier sont exclus.
+CPV_NUMERIQUE = ("302", "32", "48", "642", "72")
 COLONNES_DECP = ["uid", "objet", "montant", "dateNotification", "titulaire_nom", "codeCPV", "donneesActuelles"]
 
 
@@ -279,7 +280,9 @@ def fonds_vert(code, kind):
         if filtre is None:
             return []
         lignes = _json(f"{TABULAIRE}/{ressource}/data/", {**filtre, "page_size": 50}).get("data", [])
-        projets += [{"annee": annee, "nom": x.get("nom_du_projet") or "",
+        projets += [{"annee": annee,
+                     # Certains dossiers sont publiés sans intitulé
+                     "nom": str(x.get("nom_du_projet") or "").strip() or "Projet sans intitulé publié",
                      "montant": x.get("montant_engage"), "demarche": x.get("demarche") or x.get("nom_demarche_ds") or "",
                      "beneficiaire": x.get("raison_sociale_beneficiaire") or x.get("nom_beneficiaire_principal") or ""}
                     for x in lignes]

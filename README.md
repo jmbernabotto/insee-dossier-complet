@@ -28,6 +28,10 @@ L'application doit pouvoir joindre `api-lannuaire.service-public.gouv.fr`, `data
 `tabular-api.data.gouv.fr`, `opendata.caissedesdepots.fr` et `static.data.gouv.fr`. Les marchés
 publics sont lus dans un fichier d'environ 280 Mo, téléchargé à la demande, au plus une fois par jour.
 
+Le bouton « Préparer la fiche d'une page » produit un PDF A4 : contacts, chiffres clés, exécutif,
+constats, finances, compétences, projets, questions à poser et zone de notes. Les questions sont tirées
+des chiffres par des règles (`fiche.py`), sans modèle d'IA.
+
 Les compétences sont embarquées dans `donnees/`. Pour les rafraîchir (après un renouvellement
 ou une fusion) :
 

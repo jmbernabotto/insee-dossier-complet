@@ -2013,7 +2013,8 @@ if data:
                 except requests.exceptions.RequestException as e:
                     print(f"Erreur de lecture des communes : {e}")
                     communes = None
-                onglet_seance.afficher(row['CODE'], type_col, row['TITLE'], label_type, communes, EXA_KEY)
+                onglet_seance.afficher(row['CODE'], type_col, row['TITLE'], label_type, communes, EXA_KEY,
+                                        indicators, note, get_elus)
 
         else:
             st.warning("Aucun territoire ne correspond à cette recherche.")

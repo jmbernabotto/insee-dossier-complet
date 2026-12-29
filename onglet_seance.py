@@ -8,6 +8,7 @@ import pandas as pd
 import requests
 import streamlit as st
 
+import fiche
 import seance
 import ui
 import web
@@ -60,7 +61,75 @@ def _lien(libelle, url):
     return _texte(libelle)
 
 
-def afficher(code, kind, titre, type_label, communes, cle_exa):
+def _essayer(fonction, defaut=None):
+    """Pour la fiche : une source en panne laisse sa case vide."""
+    try:
+        return fonction()
+    except ERREURS as e:
+        print(f"Erreur fiche de séance : {e}")
+        return defaut
+
+
+def _siren_epci(code, kind, communes):
+    if kind in seance.EPCI:
+        return code
+    if kind == "communes" and communes is not None:
+        membre = communes[communes["code_insee"] == code]["codes_siren_des_epci"].dropna()
+        return str(membre.iloc[0]) if not membre.empty else ""
+    return ""
+
+
+def _departements_region(code, kind, communes):
+    if kind != "regions" or communes is None:
+        return ()
+    membres = communes[communes["code_insee_de_la_region"] == code]
+    return tuple(sorted(membres["code_insee_du_departement"].dropna().unique()))
+
+
+def donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get_elus, siren_marches):
+    """Rassemble ce que la fiche affiche ; les lectures sont celles, en cache, du dossier."""
+    contact = _essayer(lambda: _annuaire(code, kind, _departements_region(code, kind, communes)))
+    siren = code if kind in seance.EPCI else (contact or {}).get("siren", "")
+    finances = _essayer(lambda: _finances(code, kind), ([], {}))
+    siren_epci = _siren_epci(code, kind, communes)
+    groupement = _essayer(lambda: seance.lire_competences(siren_epci)[0]) if siren_epci else None
+
+    tableau = get_elus(code, kind)[0]
+    executif = []
+    if tableau is not None:
+        executif = [(f"{e['Prénom']} {e['Nom']}", e["Fonction"])
+                    for _, e in tableau[tableau["Fonction"] != ""].iterrows()]
+
+    chiffres = []
+    population = indicators.get("Population")
+    if population:
+        chiffres.append(("Population", ui.nombre(population), "habitants"))
+    for ligne in note["lignes"]:
+        if ligne["texte"] is None:
+            continue
+        repere = " · ".join(f"{nom} {valeur}" for nom, _, valeur in ligne["reperes"][:1])
+        unite = {"niveau-de-vie": " €", "pauvrete": " %"}.get(ligne["ancre"], "")
+        chiffres.append((ligne["titre"], ligne["texte"] + unite, repere or ligne["legende"]))
+    constats = [f"{l['titre']} : {l['constat']}" for l in note["lignes"] if l["constat"]]
+    if note["constat_age"]:
+        constats.append(note["constat_age"])
+
+    projets = _essayer(lambda: _fonds_vert(code, kind), [])
+    marches = None
+    if siren and siren == siren_marches:
+        marches = _essayer(lambda: _marches(siren))
+    return {
+        "titre": titre, "type": type_label, "contact": contact, "chiffres": chiffres,
+        "constats": constats, "elus": executif, "finances": finances,
+        "desendettement": seance.desendettement(finances[1], finances[0][-1]) if finances[0] else None,
+        "groupement": groupement,
+        "programmes": _essayer(lambda: _programmes(code, kind), []),
+        "projets": sorted(projets, key=lambda p: (p["annee"], p["montant"] or 0), reverse=True),
+        "marches": marches,
+    }
+
+
+def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note, get_elus):
     if kind not in ("communes", "EPCI", "intercommunalites", "departements", "regions"):
         st.info("Le dossier de séance concerne les communes, intercommunalités, départements et régions.")
         return
@@ -71,23 +140,21 @@ def afficher(code, kind, titre, type_label, communes, cle_exa):
                    "tirés de sources ouvertes.")
         return
 
-    departements = ()
-    if kind == "regions" and communes is not None:
-        membres = communes[communes["code_insee_de_la_region"] == code]
-        departements = tuple(sorted(membres["code_insee_du_departement"].dropna().unique()))
-    fiche = None
+    zone_fiche = st.container()
+    departements = _departements_region(code, kind, communes)
+    contact = None
     siren = code if kind in seance.EPCI else ""
 
     def contacts():
-        nonlocal fiche, siren
-        fiche = _annuaire(code, kind, departements)
-        if not fiche:
+        nonlocal contact, siren
+        contact = _annuaire(code, kind, departements)
+        if not contact:
             st.write("Aucune fiche trouvée dans l'annuaire de l'administration.")
             return
-        siren = siren or fiche["siren"]
-        lignes = [_lien("Site officiel", fiche["site"]) if fiche["site"] else "",
-                  _texte(fiche["adresse"]), _texte(fiche["telephone"]), _texte(fiche["courriel"])]
-        st.markdown(f"**{_texte(fiche['nom'])}**  \n" + "  \n".join(x for x in lignes if x))
+        siren = siren or contact["siren"]
+        lignes = [_lien("Site officiel", contact["site"]) if contact["site"] else "",
+                  _texte(contact["adresse"]), _texte(contact["telephone"]), _texte(contact["courriel"])]
+        st.markdown(f"**{_texte(contact['nom'])}**  \n" + "  \n".join(x for x in lignes if x))
         st.caption("Source : annuaire de l'administration (DILA). Les élus sont dans l'onglet « Liste des élus ».")
 
     def finances():
@@ -112,10 +179,7 @@ def afficher(code, kind, titre, type_label, communes, cle_exa):
         st.caption("Source : Observatoire des finances et de la gestion publique locales, comptes consolidés.")
 
     def competences():
-        siren_epci = siren if kind in seance.EPCI else ""
-        if kind == "communes" and communes is not None:
-            membre = communes[communes["code_insee"] == code]["codes_siren_des_epci"].dropna()
-            siren_epci = str(membre.iloc[0]) if not membre.empty else ""
+        siren_epci = _siren_epci(code, kind, communes)
         if not siren_epci:
             st.write("BANATIC décrit les compétences des intercommunalités, pas celles de ce type de collectivité.")
             return
@@ -177,7 +241,7 @@ def afficher(code, kind, titre, type_label, communes, cle_exa):
         st.caption("Sources : Fonds vert 2023 à 2025 (50 projets au plus par année) et Caisse des Dépôts.")
 
     def publications():
-        organisation = _publications(siren, fiche["nom"] if fiche else titre)
+        organisation = _publications(siren, contact["nom"] if contact else titre)
         if not organisation:
             st.write("Aucune organisation portant ce SIREN trouvée sur data.gouv.fr.")
             return
@@ -217,3 +281,17 @@ def afficher(code, kind, titre, type_label, communes, cle_exa):
                           ("Données publiées par la collectivité", publications),
                           ("Documents à consulter", documents)):
         _rubrique(nom, fonction)
+
+    # Rempli en dernier pour reprendre les marchés s'ils viennent d'être cherchés
+    with zone_fiche:
+        if st.button("Préparer la fiche d'une page (PDF)"):
+            st.session_state.seance_fiche = code
+        if st.session_state.get("seance_fiche") == code:
+            with st.spinner("Mise en page de la fiche..."):
+                donnees = donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get_elus,
+                                        st.session_state.get("seance_marches"))
+                pdf = fiche.generer(donnees)
+            st.download_button("Télécharger la fiche", pdf, file_name=f"fiche_seance_{code}.pdf",
+                               mime="application/pdf", type="primary")
+            if donnees["marches"] is None:
+                st.caption("Pour inclure les marchés publics, lancez leur recherche plus bas.")
