@@ -12,9 +12,10 @@ import os
 import datetime
 from dotenv import load_dotenv
 import contextlib
-import pynsee
+import carte
 import charte
 import elus
+import onglet_seance
 import reperes
 import ui
 import web
@@ -34,14 +35,6 @@ def get_secret(name, default=None):
     if value is None:
         value = os.getenv(name)
     return value if value else default
-
-# Configuration Pynsee (via les secrets Streamlit / .env)
-# On ne renseigne la variable que si le secret existe : affecter None à
-# os.environ lève un TypeError et empêcherait l'application de démarrer.
-for _env_var, _secret_name in (("insee_key", "PYNSEE_KEY"), ("insee_secret", "PYNSEE_SECRET")):
-    _value = get_secret(_secret_name)
-    if _value:
-        os.environ[_env_var] = _value
 
 # Configuration OpenRouter
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
@@ -203,9 +196,9 @@ def get_geo(code, kind, name):
 def get_communes_of_territory(parent_code, parent_kind):
     """Récupère toutes les communes d'un territoire parent avec simplification des contours."""
     if parent_kind == "departements":
-        url = f"https://geo.api.gouv.fr/departements/{parent_code}/communes?format=geojson&geometry=contour&fields=nom,code,population"
+        url = f"https://geo.api.gouv.fr/departements/{parent_code}/communes?format=geojson&geometry=contour&fields=nom,code,population,surface"
     elif parent_kind in ["EPCI", "intercommunalites"]:
-        url = f"https://geo.api.gouv.fr/epcis/{parent_code}/communes?format=geojson&geometry=contour&fields=nom,code,population"
+        url = f"https://geo.api.gouv.fr/epcis/{parent_code}/communes?format=geojson&geometry=contour&fields=nom,code,population,surface"
     else:
         return None
     
@@ -217,122 +210,41 @@ def get_communes_of_territory(parent_code, parent_kind):
                 gdf = gpd.GeoDataFrame.from_features(data['features'], crs="EPSG:4326")
                 # Simplification des contours pour la performance (0.001 deg ~ 100m)
                 gdf['geometry'] = gdf['geometry'].simplify(0.001, preserve_topology=True)
-                # Calcul de la densité
-                gdf['area_km2'] = gdf.to_crs(epsg=3857).area / 10**6
-                gdf['densite'] = gdf['population'] / gdf['area_km2']
+                gdf['densite'] = gdf['population'] / (gdf['surface'] / 100)
                 return gdf
     except Exception as e:
         st.error(f"Erreur lors de la récupération des communes : {e}")
     return None
 
-@st.cache_data
-def get_pynsee_indicators(commune_codes, indicator_type):
-    """Récupère des indicateurs pynsee pour une liste de communes avec mapping robuste."""
-    try:
-        ds_filo = 'GEO2021FILO2018'
-        ds_rp = 'GEO2021RP2018'
-        
-        # --- FILOSOFI (Revenus / Pauvreté) ---
-        if indicator_type == "Niveau de vie des individus (€)":
-            df = pynsee.get_local_data(dataset_version=ds_filo, nivgeo='COM', geocodes=commune_codes, variables='INDICS_FILO_DISP')
-            return df[df['UNIT'] == 'MEDIANE'] if df is not None else None
-        elif indicator_type == "Nombre d'individus au sens fiscal":
-            df = pynsee.get_local_data(dataset_version=ds_filo, nivgeo='COM', geocodes=commune_codes, variables='INDICS_FILO_DISP')
-            return df[df['UNIT'] == 'NBPERS'] if df is not None else None
-        elif indicator_type == "Part des ménages pauvres (%)":
-            df = pynsee.get_local_data(dataset_version=ds_filo, nivgeo='COM', geocodes=commune_codes, variables='INDICS_FILO_DISP_DET')
-            return df[df['UNIT'] == 'TP60'] if df is not None else None
-        elif indicator_type == "Part des logements sociaux (%)":
-            df = pynsee.get_local_data(dataset_version=ds_filo, nivgeo='COM', geocodes=commune_codes, variables='INDICS_FILO_DISP_DET-OCCTYPR')
-            return df if df is not None else None
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_indicateurs_communes(codes, nom):
+    """({code commune: valeur}, millésime) pour un indicateur de la carte.
 
-        # --- RECENSEMENT (RP) ---
-        # Population municipale (geo.api.gouv.fr)
-        if indicator_type.startswith("Population municipale"):
-            try:
-                pop_data = load_pop_data_cached()
-                df = pop_data[pop_data['code_insee'].isin(commune_codes)].copy()
-                df = df.rename(columns={'code_insee': 'CODEGEO', 'population': 'OBS_VALUE'})
-                
-                if df is not None and not df.empty:
-                    if "(homme)" in indicator_type or "(femme)" in indicator_type:
-                        # Proxy via RP le plus récent disponible pour le sexe
-                        df_sex = pynsee.get_local_data(dataset_version=ds_rp, nivgeo='COM', geocodes=commune_codes, variables='SEXE-AGE15_15_90')
-                        if df_sex is not None:
-                            sex_code = '1' if '(homme)' in indicator_type else '2'
-                            df_res = df_sex.groupby(['CODEGEO', 'SEXE'])['OBS_VALUE'].sum().reset_index()
-                            return df_res[df_res['SEXE'] == sex_code].rename(columns={'OBS_VALUE': 'OBS_VALUE_SEX'})
-                    
-                    # Pour la cartographie, on a besoin de OBS_VALUE
-                    return df[['CODEGEO', 'OBS_VALUE']]
-            except Exception as e:
-                print(f"Erreur mapping population 2022 : {e}")
-                # Fallback vers ancienne méthode
-                df = pynsee.get_local_data(dataset_version='POPLEG2018', nivgeo='COM', geocodes=commune_codes, variables='IND_POPLEGALES')
-                if df is not None and not df.empty:
-                    if 'UNIT' not in df.columns: df['UNIT'] = 'POPMUN'
-                    return df[df['UNIT'] == 'POPMUN']
+    Les communes sont demandées par lots : l'API Melodi limite le nombre d'appels par minute.
+    Une erreur est levée (et donc pas mise en cache) si l'API ne répond pas.
+    """
+    jeu = carte.INDICATEURS[nom]["jeu"]
+    entetes = {"Accept": "application/json"}
+    if INSEE_KEY:
+        entetes["Authorization"] = f"Bearer {INSEE_KEY}"
 
-        # Indicateurs Thématiques (RP 2018)
-        mapping_rp = {
-            "Part des résidences principales (%)": ("STOCD", "10"),
-            "Part des appartements parmi les résidences principales (%)": ("TYPLR-CATL", "2"),
-            "Part des couples avec enfants (%)": ("TF4", "2"),
-            "Part des familles monoparentales (%)": ("TF4", "4"),
-            "Part de la population étrangère (%)": ("NAT1", "2"),
-            "Part des hommes actifs de 15 à 64 ans (%)": ("TACTR", "11"),
-            "Part des femmes actives de 15 à 64 ans (%)": ("TACTR", "11"),
-            "Part des actifs occupés de 15 ans ou plus utilisant la marche ou le vélo (%)": ("TRANS_19", "1"),
-            "Part des actifs occupés de 15 ans ou plus utilisant les transports en commun (%)": ("TRANS_19", "2"),
-            "Surface moyenne des logements (m²)": ("SURF_15-CS1_8-TYPLR", "ENS"),
-            "Part des ménages propriétaires (%)": ("STOCD", "10"),
-            "Part des ménages d'une seule personne (%)": ("TYPMR", "1"),
-            "Part des ménages de 5 personnes ou plus (%)": ("NPERC-NBPIR-TYPLR", "5"),
-            "Part de la population âgée de moins de 15 ans (%)": ("AGEFOR5-TF4", "00"),
-            "Part de la population âgée de 65 ans ou plus (%)": ("AGEMEN8_A", "65"),
-            "Part de la population née en France (%)": ("NAT1", "1"),
-        }
+    observations = []
+    for debut in range(0, len(codes), 100):
+        filtres = [("GEO", f"COM-{c}") for c in codes[debut:debut + 100]]
+        filtres += carte.parametres(nom) + [("maxResult", "10000")]
+        # L'API tronque sans prévenir : on avance tant que la page est pleine
+        page = 1
+        while True:
+            r = requests.get(f"https://api.insee.fr/melodi/data/{jeu}",
+                             params=filtres + [("page", str(page))], headers=entetes, timeout=30)
+            r.raise_for_status()
+            lot = r.json().get("observations", [])
+            observations += lot
+            if len(lot) < 10000:
+                break
+            page += 1
+    return carte.valeurs(nom, observations)
 
-        if indicator_type in mapping_rp:
-            var, code = mapping_rp[indicator_type]
-            df = pynsee.get_local_data(dataset_version=ds_rp, nivgeo='COM', geocodes=commune_codes, variables=var)
-            if df is not None and not df.empty:
-                # Filtrage spécifique pour la surface (on prend la moyenne ENS)
-                if indicator_type == "Surface moyenne des logements (m²)":
-                    return df[(df['SURF_15'] == 'ENS') & (df['CS1_8'] == 'ENS') & (df['TYPLR'] == 'ENS')]
-                
-                # Filtrage par sexe pour les actifs si nécessaire
-                if "femmes actives" in indicator_type.lower() and "SEXE" in df.columns:
-                    df = df[df['SEXE'] == '2']
-                elif "hommes actifs" in indicator_type.lower() and "SEXE" in df.columns:
-                    df = df[df['SEXE'] == '1']
-
-                # Filtrage standard
-                if var in df.columns:
-                    return df[df[var] == code]
-                
-                # Fallback multi-colonne (variables composées)
-                for col in df.columns:
-                    if col.startswith(var.split('-')[0]):
-                        return df[df[col] == code]
-                return df
-
-        # Calculs spécifiques
-        if indicator_type == "Indice de jeunesse":
-            df = pynsee.get_local_data(dataset_version='GEO2019RP2011', nivgeo='COM', geocodes=commune_codes, variables='SEXE-AGE15_15_90')
-            if df is not None:
-                # AGE15_15_90 : tranches de 15 ans
-                df['is_young'] = df['AGE15_15_90'].isin(['00', '15'])
-                df['is_old'] = df['AGE15_15_90'].isin(['60', '75', '90'])
-                res = df.groupby('CODEGEO').apply(
-                    lambda x: x[x['is_young']]['OBS_VALUE'].sum() / x[x['is_old']]['OBS_VALUE'].sum() if x[x['is_old']]['OBS_VALUE'].sum() > 0 else 0
-                ).reset_index()
-                res.columns = ['CODEGEO', 'OBS_VALUE']
-                return res
-
-    except Exception as e:
-        print(f"DEBUG: Erreur Pynsee pour {indicator_type}: {e}")
-    return None
 
 @st.cache_data
 def get_filosofi_data(code, kind):
@@ -400,8 +312,8 @@ def get_filosofi_data(code, kind):
 def load_pop_data_cached():
     """Population et rattachements de toutes les communes, sans leurs contours.
 
-    Une seule requête à geo.api.gouv.fr : pynsee.get_population() télécharge la couche
-    géographique complète de l'IGN, ce qui ralentissait le premier chargement.
+    Une seule requête à geo.api.gouv.fr : pynsee téléchargerait la couche
+    géographique complète de l'IGN, ce qui ralentirait le premier chargement.
     """
     r = requests.get(
         "https://geo.api.gouv.fr/communes"
@@ -470,7 +382,7 @@ def get_territory_indicators(code, kind):
             r = requests.get(f"https://geo.api.gouv.fr/{api_kind}/{code}?fields={fields}", timeout=10)
             if r.status_code == 200:
                 data = r.json()
-                # On ne remplace la population que si on ne l'a pas déjà eue via pynsee
+                # On ne remplace la population que si on ne l'a pas déjà
                 if 'population' in data and 'Population' not in indicators:
                     indicators['Population'] = data.get('population')
                 
@@ -817,64 +729,21 @@ def fetch_pdf_data(code, kind, insee_key):
     return data
 
 
-@st.cache_data
 def fetch_demographic_data(code, kind):
-    """Récupère la structure démographique (âge, sexe) via pynsee RP 2018."""
-    nivgeo_map = {
-        "communes": "COM", "EPCI": "EPCI", "intercommunalites": "EPCI",
-        "departements": "DEP", "regions": "REG",
-    }
-    nivgeo = nivgeo_map.get(kind)
-    if not nivgeo:
+    """Résumé par âge et par sexe, tiré du même recensement que la note."""
+    structure = get_age_sex_structure(code, kind)
+    total = structure.get("total", {})
+    if not total.get("T"):
         return {}
 
-    result = {}
-    try:
-        df = pynsee.get_local_data(
-            dataset_version='GEO2021RP2018',
-            nivgeo=nivgeo,
-            geocodes=[code],
-            variables='SEXE-AGE15_15_90'
-        )
-        if df is None or df.empty:
-            return {}
-
-        AGE_LABELS = {
-            '00': '0-14 ans', '15': '15-29 ans', '30': '30-44 ans',
-            '45': '45-59 ans', '60': '60-74 ans', '75': '75-89 ans', '90': '90 ans et plus',
-        }
-        age_col = next((c for c in df.columns if 'AGE' in c.upper()), None)
-        sex_col = next((c for c in df.columns if 'SEXE' in c.upper()), None)
-        if not age_col or not sex_col:
-            return {}
-
-        total = df['OBS_VALUE'].sum()
-        if total == 0:
-            return {}
-
-        # Répartition par tranche d'âge (tous sexes)
-        for age_code, age_label in AGE_LABELS.items():
-            pop_age = df[df[age_col] == age_code]['OBS_VALUE'].sum()
-            if pop_age > 0:
-                result[f'Part {age_label} (%)'] = round(pop_age / total * 100, 1)
-
-        # Répartition homme / femme
-        pop_h = df[df[sex_col] == '1']['OBS_VALUE'].sum()
-        pop_f = df[df[sex_col] == '2']['OBS_VALUE'].sum()
-        if pop_h + pop_f > 0:
-            result['Part des hommes (%)'] = round(pop_h / (pop_h + pop_f) * 100, 1)
-            result['Part des femmes (%)'] = round(pop_f / (pop_h + pop_f) * 100, 1)
-
-        # Indice de jeunesse : pop < 20 ans / pop >= 60 ans
-        young = df[df[age_col].isin(['00', '15'])]['OBS_VALUE'].sum()
-        old   = df[df[age_col].isin(['60', '75', '90'])]['OBS_VALUE'].sum()
-        if old > 0:
-            result['Indice de jeunesse'] = round(young / old, 2)
-
-    except Exception as e:
-        print(f"fetch_demographic_data error: {e}")
-
-    return result
+    resume = {"Année du recensement": structure.get("annee")}
+    for libelle, sexe in (("Part des hommes (%)", "H"), ("Part des femmes (%)", "F")):
+        if total.get(sexe):
+            resume[libelle] = round(total[sexe] / total["T"] * 100, 1)
+    part = reperes.part_65_et_plus(structure)
+    if part is not None:
+        resume["Part des 65 ans ou plus (%)"] = round(part, 1)
+    return resume
 
 
 def _has_context_value(value):
@@ -1495,6 +1364,18 @@ def stream_llm(prompt, context_data, territory_name, demographics=None, history=
             return
 
 
+def completer(messages):
+    """Réponse complète à une demande déjà construite ; lève une erreur lisible."""
+    r = _openrouter_request(messages, stream=False)
+    if r.status_code != 200:
+        raise RuntimeError(_http_error_message(r))
+    choix = r.json().get("choices") or []
+    contenu = (choix[0].get("message") or {}).get("content") if choix else ""
+    if not contenu:
+        raise RuntimeError("réponse vide renvoyée par le modèle")
+    return contenu
+
+
 def ask_llm(prompt, context_data, territory_name, demographics=None, history=None,
             elus_context=""):
     """Version non streamée (repli) : renvoie la réponse complète en une fois."""
@@ -1585,7 +1466,7 @@ def render_elus(code, kind, title):
         st.info(elus.precision(code, kind))
     st.caption(f"{len(tableau)} élus — [Répertoire national des élus]({elus.DATASET_PAGE}), "
                f"fichier du {date_maj}")
-    st.dataframe(tableau, use_container_width=True, hide_index=True)
+    st.dataframe(tableau, width="stretch", hide_index=True)
     st.download_button(
         "Télécharger la liste (CSV)",
         data=tableau.to_csv(index=False, sep=";").encode("utf-8-sig"),
@@ -1855,7 +1736,7 @@ if data:
                 st.session_state.messages = []
 
             # --- ONGLET ---
-            tab1, tab2, tab3 = st.tabs(["Note", "Carte des communes", "Liste des élus"])
+            tab1, tab4, tab2, tab3 = st.tabs(["Note", "Préparer la séance", "Carte des communes", "Liste des élus"])
 
             with tab1:
                 indicators = get_territory_indicators(row['CODE'], type_col)
@@ -1964,7 +1845,7 @@ if data:
                         if suggestions:
                             st.caption("Faire commenter un chiffre :")
                             for colonne, (libelle, sujet) in zip(st.columns(len(suggestions)), suggestions):
-                                if colonne.button(libelle, use_container_width=True):
+                                if colonne.button(libelle, width="stretch"):
                                     choisie = f"Commente {sujet} de ce territoire à partir des données disponibles."
 
                         saisie = st.chat_input(f"Question sur {row['TITLE']}")
@@ -2010,12 +1891,12 @@ if data:
                 st.markdown("#### Aller plus loin")
                 b0, b1, b2, b3 = st.columns(4)
                 with b0:
-                    st.link_button("Dossier complet INSEE", url_insee, use_container_width=True)
+                    st.link_button("Dossier complet INSEE", url_insee, width="stretch")
                 with b1:
-                    st.link_button("Carte carroyée INSEE", "https://www.insee.fr/fr/outil-interactif/7737357/map.html", use_container_width=True, help=f"Dans la barre de recherche de l'outil, tapez : {row['TITLE']}")
-                with b2: st.link_button("Statistiques locales", "https://statistiques-locales.insee.fr/", use_container_width=True)
+                    st.link_button("Carte carroyée INSEE", "https://www.insee.fr/fr/outil-interactif/7737357/map.html", width="stretch", help=f"Dans la barre de recherche de l'outil, tapez : {row['TITLE']}")
+                with b2: st.link_button("Statistiques locales", "https://statistiques-locales.insee.fr/", width="stretch")
                 with b3:
-                    if st.button("Exporter en PDF", type="primary", use_container_width=True):
+                    if st.button("Exporter en PDF", type="primary", width="stretch"):
                         with chargement("Génération du PDF..."):
                             try:
                                 pdf_bytes = generate_insee_pdf(
@@ -2031,7 +1912,7 @@ if data:
                                     data=bytes(pdf_bytes),
                                     file_name=f"dossier_insee_{row['CODE']}.pdf",
                                     mime="application/pdf",
-                                    use_container_width=True
+                                    width="stretch"
                                 )
                             except Exception as e:
                                 st.error(f"Erreur lors de la génération du PDF : {e}")
@@ -2048,43 +1929,8 @@ if data:
                         st.session_state.carte_communes = row['CODE']
 
                     if st.session_state.get("carte_communes") == row['CODE']:
-                        # Configuration des indicateurs hiérarchisés
-                        INDICATORS_CONFIG = {
-                            "Recensement de la population (communes)": [
-                                "Densité de population (hab/km²)",
-                                "Indice de jeunesse",
-                                "Part de la population étrangère (%)",
-                                "Part des résidences principales (%)",
-                                "Part des appartements parmi les résidences principales (%)",
-                                "Part des familles monoparentales (%)",
-                                "Part des couples avec enfants (%)",
-                                "Part des actifs occupés de 15 ans ou plus utilisant la marche ou le vélo (%)",
-                                "Part des actifs occupés de 15 ans ou plus utilisant les transports en commun (%)",
-                                "Part des hommes actifs de 15 à 64 ans (%)",
-                                "Part des femmes actives de 15 à 64 ans (%)"
-                            ],
-                            "Filosofi 2021 (communes)": [
-                                "Niveau de vie des individus (€)",
-                                "Nombre d'individus au sens fiscal",
-                                "Part des logements sociaux (%)",
-                                "Part des ménages pauvres (%)",
-                                "Part des ménages propriétaires (%)",
-                                "Part des ménages d'une seule personne (%)",
-                                "Part des ménages de 5 personnes ou plus (%)",
-                                "Surface moyenne des logements (m²)"
-                            ],
-                            "Population municipale et origine (communes)": [
-                                "Population municipale",
-                                "Population municipale (femme)",
-                                "Population municipale (homme)",
-                                "Part de la population âgée de moins de 15 ans (%)",
-                                "Part de la population âgée de 65 ans ou plus (%)",
-                                "Part de la population née en France (%)"
-                            ]
-                        }
-                    
-                        cat_choice = st.selectbox("Catégorie", list(INDICATORS_CONFIG.keys()))
-                        indicator_choice = st.selectbox("Indicateur à afficher", INDICATORS_CONFIG[cat_choice])
+                        cat_choice = st.selectbox("Catégorie", list(carte.CATEGORIES))
+                        indicator_choice = st.selectbox("Indicateur à afficher", carte.CATEGORIES[cat_choice])
                     
                         # On utilise st.status pour un feedback détaillé (Streamlit 1.24+)
                         m_choroplet = None
@@ -2101,24 +1947,21 @@ if data:
                                 fill_color = "Blues"
                             
                                 # Logique de récupération des données
-                                if indicator_choice == "Densité de population (hab/km²)":
+                                if indicator_choice == "Densité (hab/km²)":
                                     map_col = "densite"
-                                    legend_name = "Densité"
-                                elif indicator_choice == "Population municipale":
-                                    map_col = "population"
                                 else:
                                     status.write(f"⌛ Interrogation de l'API Insee pour '{indicator_choice}'...")
-                                    pynsee_df = get_pynsee_indicators(gdf_communes['code'].tolist(), indicator_choice)
-                                
-                                    if pynsee_df is not None and not pynsee_df.empty:
-                                        status.write("✅ Données statistiques reçues.")
-                                        # Correction : OBS_VALUE_SEX si c'est un indicateur par sexe
-                                        v_col = 'OBS_VALUE_SEX' if 'OBS_VALUE_SEX' in pynsee_df.columns else 'OBS_VALUE'
-                                        pynsee_df = pynsee_df.rename(columns={v_col: 'val_pynsee', 'CODEGEO': 'code'})
-                                        pynsee_df = pynsee_df.drop_duplicates(subset=['code'])
-                                        gdf_communes = gdf_communes.merge(pynsee_df[['code', 'val_pynsee']], on='code', how='left')
-                                        map_col = "val_pynsee"
-                                    
+                                    try:
+                                        resultats, millesime = get_indicateurs_communes(
+                                            tuple(gdf_communes['code']), indicator_choice)
+                                    except (requests.exceptions.RequestException, ValueError) as e:
+                                        print(f"Erreur Melodi carte : {e}")
+                                        resultats, millesime = {}, ""
+                                    if resultats:
+                                        status.write(f"✅ Données {millesime} reçues pour {len(resultats)} communes.")
+                                        gdf_communes['valeur'] = gdf_communes['code'].map(resultats).round(1)
+                                        map_col = "valeur"
+                                        legend_name = f"{indicator_choice}, {millesime}"
                                     else:
                                         st.warning(f"Indicateur '{indicator_choice}' non disponible ou API Insee saturée.")
                             
@@ -2175,6 +2018,16 @@ if data:
 
             with tab3:
                 render_elus(row['CODE'], type_col, row['TITLE'])
+
+            with tab4:
+                try:
+                    communes = load_pop_data_cached()
+                except requests.exceptions.RequestException as e:
+                    print(f"Erreur de lecture des communes : {e}")
+                    communes = None
+                onglet_seance.afficher(row['CODE'], type_col, row['TITLE'], label_type, communes, EXA_KEY,
+                                        indicators, note, get_elus,
+                                        completer if OPENROUTER_KEY else None)
 
         else:
             st.warning("Aucun territoire ne correspond à cette recherche.")

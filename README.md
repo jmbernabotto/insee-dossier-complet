@@ -12,6 +12,39 @@ le plus peuplé. L'écran et le PDF partagent les mêmes constats et les jetons 
 (licence SIL OFL, voir `static/fonts/LICENSE`) est servie par l'application : aucun appel à un
 service de polices externe.
 
+## Carte des communes
+
+Les indicateurs (`carte.py`) viennent de l'API Melodi de l'INSEE, au dernier millésime publié
+(recensement et Filosofi 2023 à ce jour). Les communes couvertes par le secret statistique
+restent sans valeur.
+
+## Préparer la séance
+
+L'onglet rassemble, à partir de sources ouvertes : coordonnées (annuaire de l'administration),
+finances (OFGL), compétences intercommunales (BANATIC), marchés publics (DECP consolidées), projets
+du Fonds vert, programmes nationaux, jeux publiés sur data.gouv.fr et liens vers les documents.
+
+Avec une clé Exa (`EXA_API_KEY`), il cherche aussi sur le site officiel les rapports d'activité et les
+rapports annuels (eau, déchets, développement durable), et relève ce que le dernier rapport d'activité
+dit du numérique. Ces passages alimentent les questions rédigées par l'IA.
+
+L'application doit pouvoir joindre `api-lannuaire.service-public.gouv.fr`, `data.ofgl.fr`,
+`tabular-api.data.gouv.fr`, `opendata.caissedesdepots.fr` et `static.data.gouv.fr`. Les marchés
+publics sont lus dans un fichier d'environ 280 Mo, téléchargé à la demande, au plus une fois par jour.
+
+Le bouton « Préparer la fiche d'une page » produit un PDF A4 : contacts, chiffres clés, exécutif,
+constats, finances, compétences, projets, questions à poser et zone de notes. Avec une clé OpenRouter,
+les questions sont rédigées par le modèle choisi (`questions_ia.py`) et signalées comme suggestions ;
+les noms des élus et les coordonnées ne lui sont pas transmis. Sans clé, elles viennent de règles
+appliquées aux chiffres (`fiche.py`).
+
+Les compétences sont embarquées dans `donnees/`. Pour les rafraîchir (après un renouvellement
+ou une fusion) :
+
+```bash
+python outils/maj_competences.py
+```
+
 ## Élus de la collectivité
 
 L'onglet **👥 Élus** liste les élus du territoire recherché, d'après le

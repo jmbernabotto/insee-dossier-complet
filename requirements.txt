@@ -1,5 +1,4 @@
 streamlit
-pynsee
 pandas
 requests
 unidecode
@@ -12,3 +11,4 @@ python-dotenv
 fpdf2
 matplotlib
 contextily
+pyarrow

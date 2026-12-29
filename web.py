@@ -4,13 +4,26 @@ import requests
 EXA_URL = "https://api.exa.ai/search"
 
 
-def rechercher(cle, requete, nombre=5):
+def lire(cle, url, caracteres=200000):
+    """Texte d'une page ou d'un PDF, tel qu'Exa l'a extrait."""
+    r = requests.post(
+        "https://api.exa.ai/contents",
+        headers={"x-api-key": cle, "Content-Type": "application/json"},
+        json={"urls": [url], "text": {"maxCharacters": caracteres}},
+        timeout=40,
+    )
+    r.raise_for_status()
+    return "".join(p.get("text") or "" for p in r.json().get("results", []))
+
+
+def rechercher(cle, requete, nombre=5, domaines=None, caracteres=2000):
     """Renvoie des extraits de pages : liste de dictionnaires {titre, url, date, texte}."""
     r = requests.post(
         EXA_URL,
         headers={"x-api-key": cle, "Content-Type": "application/json"},
         json={"query": requete, "numResults": nombre, "type": "auto",
-              "contents": {"text": {"maxCharacters": 2000}}},
+              "contents": {"text": {"maxCharacters": caracteres}},
+              **({"includeDomains": domaines} if domaines else {})},
         timeout=20,
     )
     r.raise_for_status()
