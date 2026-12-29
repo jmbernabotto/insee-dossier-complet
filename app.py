@@ -1364,6 +1364,18 @@ def stream_llm(prompt, context_data, territory_name, demographics=None, history=
             return
 
 
+def completer(messages):
+    """Réponse complète à une demande déjà construite ; lève une erreur lisible."""
+    r = _openrouter_request(messages, stream=False)
+    if r.status_code != 200:
+        raise RuntimeError(_http_error_message(r))
+    choix = r.json().get("choices") or []
+    contenu = (choix[0].get("message") or {}).get("content") if choix else ""
+    if not contenu:
+        raise RuntimeError("réponse vide renvoyée par le modèle")
+    return contenu
+
+
 def ask_llm(prompt, context_data, territory_name, demographics=None, history=None,
             elus_context=""):
     """Version non streamée (repli) : renvoie la réponse complète en une fois."""
@@ -1454,7 +1466,7 @@ def render_elus(code, kind, title):
         st.info(elus.precision(code, kind))
     st.caption(f"{len(tableau)} élus — [Répertoire national des élus]({elus.DATASET_PAGE}), "
                f"fichier du {date_maj}")
-    st.dataframe(tableau, use_container_width=True, hide_index=True)
+    st.dataframe(tableau, width="stretch", hide_index=True)
     st.download_button(
         "Télécharger la liste (CSV)",
         data=tableau.to_csv(index=False, sep=";").encode("utf-8-sig"),
@@ -1833,7 +1845,7 @@ if data:
                         if suggestions:
                             st.caption("Faire commenter un chiffre :")
                             for colonne, (libelle, sujet) in zip(st.columns(len(suggestions)), suggestions):
-                                if colonne.button(libelle, use_container_width=True):
+                                if colonne.button(libelle, width="stretch"):
                                     choisie = f"Commente {sujet} de ce territoire à partir des données disponibles."
 
                         saisie = st.chat_input(f"Question sur {row['TITLE']}")
@@ -1879,12 +1891,12 @@ if data:
                 st.markdown("#### Aller plus loin")
                 b0, b1, b2, b3 = st.columns(4)
                 with b0:
-                    st.link_button("Dossier complet INSEE", url_insee, use_container_width=True)
+                    st.link_button("Dossier complet INSEE", url_insee, width="stretch")
                 with b1:
-                    st.link_button("Carte carroyée INSEE", "https://www.insee.fr/fr/outil-interactif/7737357/map.html", use_container_width=True, help=f"Dans la barre de recherche de l'outil, tapez : {row['TITLE']}")
-                with b2: st.link_button("Statistiques locales", "https://statistiques-locales.insee.fr/", use_container_width=True)
+                    st.link_button("Carte carroyée INSEE", "https://www.insee.fr/fr/outil-interactif/7737357/map.html", width="stretch", help=f"Dans la barre de recherche de l'outil, tapez : {row['TITLE']}")
+                with b2: st.link_button("Statistiques locales", "https://statistiques-locales.insee.fr/", width="stretch")
                 with b3:
-                    if st.button("Exporter en PDF", type="primary", use_container_width=True):
+                    if st.button("Exporter en PDF", type="primary", width="stretch"):
                         with chargement("Génération du PDF..."):
                             try:
                                 pdf_bytes = generate_insee_pdf(
@@ -1900,7 +1912,7 @@ if data:
                                     data=bytes(pdf_bytes),
                                     file_name=f"dossier_insee_{row['CODE']}.pdf",
                                     mime="application/pdf",
-                                    use_container_width=True
+                                    width="stretch"
                                 )
                             except Exception as e:
                                 st.error(f"Erreur lors de la génération du PDF : {e}")
@@ -2014,7 +2026,8 @@ if data:
                     print(f"Erreur de lecture des communes : {e}")
                     communes = None
                 onglet_seance.afficher(row['CODE'], type_col, row['TITLE'], label_type, communes, EXA_KEY,
-                                        indicators, note, get_elus)
+                                        indicators, note, get_elus,
+                                        completer if OPENROUTER_KEY else None)
 
         else:
             st.warning("Aucun territoire ne correspond à cette recherche.")

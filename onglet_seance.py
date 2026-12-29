@@ -9,6 +9,7 @@ import requests
 import streamlit as st
 
 import fiche
+import questions_ia
 import seance
 import ui
 import web
@@ -59,6 +60,18 @@ def _lien(libelle, url):
     if str(url).startswith(("https://", "http://")):
         return f"[{_texte(libelle)}]({str(url).replace(' ', '%20').replace(')', '%29')})"
     return _texte(libelle)
+
+
+def _questions(messages, interroger):
+    """Une seule demande par jeu de données : le bouton de téléchargement relance la page."""
+    memoire = st.session_state.setdefault("seance_questions", {})
+    cle = (st.session_state.get("llm_model"), messages[-1]["content"])
+    if cle not in memoire:
+        lues = questions_ia.lire(interroger(messages))
+        if not lues:
+            raise ValueError("réponse inexploitable")
+        memoire[cle] = lues
+    return memoire[cle]
 
 
 def _essayer(fonction, defaut=None):
@@ -129,7 +142,7 @@ def donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get
     }
 
 
-def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note, get_elus):
+def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note, get_elus, interroger=None):
     if kind not in ("communes", "EPCI", "intercommunalites", "departements", "regions"):
         st.info("Le dossier de séance concerne les communes, intercommunalités, départements et régions.")
         return
@@ -171,7 +184,7 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
             par_habitant = valeurs.get(derniere, (None, None))[1]
             ligne[f"€ par habitant {derniere}"] = "n.d." if par_habitant is None else ui.nombre(par_habitant)
             lignes.append(ligne)
-        st.dataframe(pd.DataFrame(lignes), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(lignes), hide_index=True, width="stretch")
         duree = seance.desendettement(table, derniere)
         if duree is not None:
             st.markdown(f"**Capacité de désendettement {derniere} : {ui.nombre(duree, 1)} années** "
@@ -216,7 +229,7 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
             st.dataframe(pd.DataFrame(
                 [{"Notifié le": m["date"], "Objet": m["objet"], "Montant (€ HT)": m["montant"],
                   "Titulaires": ", ".join(m["titulaires"])} for m in retenus]),
-                hide_index=True, use_container_width=True)
+                hide_index=True, width="stretch")
         st.caption("Source : données essentielles de la commande publique, consolidées par Colmo sur "
                    "data.gouv.fr. La publication par les acheteurs est incomplète.")
 
@@ -236,7 +249,7 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
             st.dataframe(pd.DataFrame(
                 [{"Année": p["annee"], "Projet": p["nom"], "Montant engagé (€)": p["montant"],
                   "Bénéficiaire": p["beneficiaire"], "Mesure": p["demarche"]} for p in laureats]),
-                hide_index=True, use_container_width=True,
+                hide_index=True, width="stretch",
                 column_config={"Projet": st.column_config.TextColumn(width="large")})
         st.caption("Sources : Fonds vert 2023 à 2025 (50 projets au plus par année) et Caisse des Dépôts.")
 
@@ -284,14 +297,27 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
 
     # Rempli en dernier pour reprendre les marchés s'ils viennent d'être cherchés
     with zone_fiche:
+        avec_ia = interroger is not None and st.checkbox(
+            "Faire rédiger les questions par l'IA", value=True, key="seance_ia")
         if st.button("Préparer la fiche d'une page (PDF)"):
             st.session_state.seance_fiche = code
         if st.session_state.get("seance_fiche") == code:
             with st.spinner("Mise en page de la fiche..."):
                 donnees = donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get_elus,
                                         st.session_state.get("seance_marches"))
-                pdf = fiche.generer(donnees)
+            if avec_ia:
+                with st.spinner("Rédaction des questions par l'IA..."):
+                    try:
+                        donnees["questions_ia"] = _questions(questions_ia.messages(donnees), interroger)
+                    except ERREURS + (RuntimeError,) as e:
+                        print(f"Erreur questions IA : {e}")
+                        st.warning(f"L'IA n'a pas répondu ({e}). La fiche reprend les questions "
+                                   "tirées des chiffres.")
+            pdf = fiche.generer(donnees)
             st.download_button("Télécharger la fiche", pdf, file_name=f"fiche_seance_{code}.pdf",
                                mime="application/pdf", type="primary")
             if donnees["marches"] is None:
                 st.caption("Pour inclure les marchés publics, lancez leur recherche plus bas.")
+            if donnees.get("questions_ia"):
+                st.markdown("**Questions suggérées par l'IA, à relire avant la séance**\n\n" + "\n".join(
+                    f"{i}. {_texte(q)}" for i, q in enumerate(donnees["questions_ia"], 1)))

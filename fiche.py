@@ -1,7 +1,7 @@
 """Fiche de séance d'une page (PDF) : l'essentiel du dossier à garder sous les yeux.
 
-Mise en page seulement : les données sont collectées par `onglet_seance`. Les questions sont
-tirées des chiffres par des règles, sans modèle d'IA.
+Mise en page seulement : les données sont collectées par `onglet_seance`. Les questions viennent
+du modèle d'IA (`questions_ia`) quand elles sont fournies, sinon de règles appliquées aux chiffres.
 """
 import datetime
 import os
@@ -239,8 +239,10 @@ def _mettre_en_page(donnees, densite):
                        f"{m['date'][:4]} : {couper(m['objet'], longueur)} ({euros(m['montant'])})", 7.5, doux=True)
     y += 3
 
-    y = _titre(pdf, MARGE, y, LARGEUR, "Questions à poser")
-    for i, question in enumerate(questions(donnees), 1):
+    suggerees = donnees.get("questions_ia")
+    y = _titre(pdf, MARGE, y, LARGEUR,
+               "Questions à poser (suggestions de l'IA, à relire)" if suggerees else "Questions à poser")
+    for i, question in enumerate(suggerees or questions(donnees), 1):
         y = _texte(pdf, MARGE, y, LARGEUR, question, 9, puce=f"{i}.")
 
     # Le reste de la page sert aux notes prises en séance

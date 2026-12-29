@@ -29,8 +29,10 @@ L'application doit pouvoir joindre `api-lannuaire.service-public.gouv.fr`, `data
 publics sont lus dans un fichier d'environ 280 Mo, téléchargé à la demande, au plus une fois par jour.
 
 Le bouton « Préparer la fiche d'une page » produit un PDF A4 : contacts, chiffres clés, exécutif,
-constats, finances, compétences, projets, questions à poser et zone de notes. Les questions sont tirées
-des chiffres par des règles (`fiche.py`), sans modèle d'IA.
+constats, finances, compétences, projets, questions à poser et zone de notes. Avec une clé OpenRouter,
+les questions sont rédigées par le modèle choisi (`questions_ia.py`) et signalées comme suggestions ;
+les noms des élus et les coordonnées ne lui sont pas transmis. Sans clé, elles viennent de règles
+appliquées aux chiffres (`fiche.py`).
 
 Les compétences sont embarquées dans `donnees/`. Pour les rafraîchir (après un renouvellement
 ou une fusion) :
