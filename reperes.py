@@ -9,7 +9,14 @@ PAUVRETE = "Taux de pauvreté (%)"
 DENSITE = "Densité (hab/km²)"
 
 # Tranches disjointes du recensement : les autres codes d'âge les recoupent
-TRANCHES_AGE = ("Y_LT15", "Y15T29", "Y30T44", "Y45T59", "Y60T74", "Y_GE75")
+TRANCHES_AGE = ("Y_LT15", "Y15T24", "Y25T39", "Y40T54", "Y55T64", "Y65T79", "Y_GE80")
+
+
+def tranches_disjointes(lignes):
+    """Ne garde que les tranches disjointes quand elles sont toutes là."""
+    if all(c in lignes for c in TRANCHES_AGE):
+        return {c: lignes[c] for c in TRANCHES_AGE}
+    return lignes
 
 
 def departement_principal(communes, code, kind):
@@ -43,12 +50,12 @@ def parts_age(structure):
     return {t["label"]: 100 * t["T"] / total for t in tranches} if total else {}
 
 
-def part_60_et_plus(structure):
+def part_65_et_plus(structure):
     tranches = [t for t in (structure or {}).get("tranches", []) if t["T"] is not None]
     total = sum(t["T"] for t in tranches)
-    if not total or not any(t["ordre"] == 60 for t in tranches):
+    if not total or not any(t["ordre"] == 65 for t in tranches):
         return None
-    return 100 * sum(t["T"] for t in tranches if t["ordre"] >= 60) / total
+    return 100 * sum(t["T"] for t in tranches if t["ordre"] >= 65) / total
 
 
 def _manquant(valeur):
@@ -71,7 +78,7 @@ def _ecart_relatif(valeur, repere, a_qui, plus, moins):
         return ""
     ecart = 100 * (valeur - repere) / repere
     if abs(ecart) < 2:
-        return f"Comparable à {a_qui}."
+        return f"Comparable à {a_qui}.".replace("à le ", "au ")
     return f"{nombre(abs(ecart))} % {plus if ecart > 0 else moins} que {a_qui}."
 
 

@@ -376,6 +376,9 @@ def get_filosofi_data(code, kind):
                     val = obs.get("measures", {}).get("OBS_VALUE_NIVEAU", {}).get("value")
                     if val is not None and not pd.isna(val):
                         stats[measure_map[measure_id]] = val
+                        annee = obs.get("dimensions", {}).get("TIME_PERIOD")
+                        if annee:
+                            stats['Année des revenus'] = str(annee)
         else:
             print(f"DEBUG: Melodi API error {r.status_code} for {prefix}-{code}")
             
@@ -636,8 +639,7 @@ def get_age_sex_structure(code, kind):
                 target[sex] = int(round(float(value)))
 
             # Les autres codes d'âge recoupent ces tranches : ils fausseraient les parts
-            if all(c in rows for c in reperes.TRANCHES_AGE):
-                rows = {c: rows[c] for c in reperes.TRANCHES_AGE}
+            rows = reperes.tranches_disjointes(rows)
 
             tranches = []
             for age_code, values in rows.items():
@@ -1086,7 +1088,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
             self.line(10, self.get_y(), 200, self.get_y())
             self.set_text_color(*GREY)
             self.set_font(charte.POLICE, "", 7)
-            self.cell(95, 6, f"Source : INSEE - FILOSOFI 2021, Recensement de la population 2022", ln=False)
+            self.cell(95, 6, "Source : INSEE - FILOSOFI et recensement de la population (API Melodi)", ln=False)
             self.cell(95, 6, f"Page {self.page_no()}", align="R")
 
     pdf = ReportPDF()
@@ -1176,7 +1178,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
         pdf.cell(0, 6, "  Données non disponibles pour ce territoire.", ln=True)
 
     # ── SECTION 3 : REVENUS & NIVEAU DE VIE ──────────────────────
-    _pdf_section(pdf, "3. Revenus et niveau de vie (FILOSOFI 2021)")
+    _pdf_section(pdf, "3. Revenus et niveau de vie (FILOSOFI)")
     revenus_keys = [
         "Niveau de vie médian (EUR/an)",
         "Niveau de vie D1 - 10pct les plus modestes (EUR/an)",
@@ -1201,7 +1203,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
         pdf.cell(0, 6, "  Données non disponibles pour ce territoire.", ln=True)
 
     # ── SECTION 4 : PAUVRETÉ ─────────────────────────────────────
-    _pdf_section(pdf, "4. Pauvreté et précarité (FILOSOFI 2021)")
+    _pdf_section(pdf, "4. Pauvreté et précarité (FILOSOFI)")
     pauvrete_keys = [
         "Taux de pauvreté (%)",
         "Taux de pauvrete a 60pct (%)",
@@ -1297,7 +1299,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     pdf.set_x(10)
     pdf.multi_cell(190, 5,
         "Ce rapport a été généré automatiquement a partir des donnees "
-        "officielles de l'INSEE (FILOSOFI 2021, Recensement de la population 2022, "
+        "officielles de l'INSEE (FILOSOFI et recensement de la population, "
         "API Melodi) et du Répertoire national des élus. Pour accéder au dossier complet interactif avec graphiques et "
         "tableaux détaillés, consultez le lien en page 1.", fill=True)
 
@@ -1638,7 +1640,7 @@ def get_references(code, kind):
                 communes, departement if kind_ref == "departements" else None),
             "pauvrete": stats.get(reperes.PAUVRETE),
             "niveau_de_vie": stats.get(reperes.NIVEAU_DE_VIE),
-            "age": reperes.part_60_et_plus(structure),
+            "age": reperes.part_65_et_plus(structure),
             "parts_age": reperes.parts_age(structure),
         })
     return references
@@ -1649,10 +1651,12 @@ def build_note(code, kind, indicators):
     structure = get_age_sex_structure(code, kind)
     references = get_references(code, kind)
 
+    millesime = indicators.get("Année des revenus")
+    millesime = f" ({millesime})" if millesime else ""
     lignes = []
     for cle, champ, titre, legende, decimales in (
-        ("niveau_de_vie", reperes.NIVEAU_DE_VIE, "Niveau de vie médian (2021)", "euros par an", 0),
-        ("pauvrete", reperes.PAUVRETE, "Taux de pauvreté (2021)", "% de la population", 1),
+        ("niveau_de_vie", reperes.NIVEAU_DE_VIE, f"Niveau de vie médian{millesime}", "euros par an", 0),
+        ("pauvrete", reperes.PAUVRETE, f"Taux de pauvreté{millesime}", "% de la population", 1),
         ("densite", reperes.DENSITE, "Densité", "habitants au km²", 1),
     ):
         valeur = indicators.get(champ)
@@ -1668,11 +1672,11 @@ def build_note(code, kind, indicators):
                         for r in references if r[cle] is not None],
         })
 
-    part = reperes.part_60_et_plus(structure)
+    part = reperes.part_65_et_plus(structure)
     constat_age = ""
     if part is not None:
         comparaison = reperes.constat("age", part, [(r["designation"], r["age"]) for r in references])
-        constat_age = f"{ui.nombre(part, 1)} % de 60 ans ou plus. {comparaison}".strip()
+        constat_age = f"{ui.nombre(part, 1)} % de 65 ans ou plus. {comparaison}".strip()
     proche = next((r for r in references if r["parts_age"]), None)
 
     return {
@@ -1696,7 +1700,7 @@ def render_note(code, kind, title, type_label, indicators):
     annee = note["structure"].get('annee') or ''
     sources = [
         ("Population et territoire", population is not None, "geo.api.gouv.fr"),
-        ("Revenus et pauvreté", revenus, "INSEE FILOSOFI 2021, API Melodi"),
+        ("Revenus et pauvreté", revenus, f"INSEE FILOSOFI {indicators.get('Année des revenus', '')}, API Melodi"),
         ("Âge et sexe", bool(note["structure"]), f"Recensement INSEE {annee}".strip()),
         ("Élus", tableau is not None,
          f"Répertoire national des élus, {date_maj}" if tableau is not None else message),

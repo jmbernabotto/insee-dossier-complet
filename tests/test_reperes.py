@@ -38,14 +38,21 @@ class ReperesTest(unittest.TestCase):
                          "50 % moins dense que la France.")
         self.assertEqual(reperes.constat("densite", 401.1, [("le département", 68.7)]),
                          "5,8 fois plus dense que le département.")
+        self.assertEqual(reperes.constat("niveau_de_vie", 101, [("le département", 100)]),
+                         "Comparable au département.")
         self.assertEqual(reperes.constat("pauvrete", None, dep), "")
         self.assertEqual(reperes.constat("pauvrete", 15, []), "")
 
+    def test_overlapping_age_codes_are_dropped(self):
+        lignes = dict.fromkeys(reperes.TRANCHES_AGE + ("Y_LT20", "Y20T64", "Y_GE65"), 1)
+        self.assertEqual(tuple(reperes.tranches_disjointes(lignes)), reperes.TRANCHES_AGE)
+        self.assertEqual(reperes.tranches_disjointes({"Y_LT20": 1}), {"Y_LT20": 1})
+
     def test_age_shares(self):
-        structure = {"tranches": [{"label": "a", "ordre": 0, "T": 75}, {"label": "b", "ordre": 60, "T": 25}]}
-        self.assertEqual(reperes.part_60_et_plus(structure), 25)
+        structure = {"tranches": [{"label": "a", "ordre": 0, "T": 75}, {"label": "b", "ordre": 65, "T": 25}]}
+        self.assertEqual(reperes.part_65_et_plus(structure), 25)
         self.assertEqual(reperes.parts_age(structure), {"a": 75, "b": 25})
-        self.assertIsNone(reperes.part_60_et_plus({}))
+        self.assertIsNone(reperes.part_65_et_plus({}))
 
 
 if __name__ == "__main__":
