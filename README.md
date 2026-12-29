@@ -18,6 +18,23 @@ Les indicateurs (`carte.py`) viennent de l'API Melodi de l'INSEE, au dernier mil
 (recensement et Filosofi 2023 à ce jour). Les communes couvertes par le secret statistique
 restent sans valeur.
 
+## Préparer la séance
+
+L'onglet rassemble, à partir de sources ouvertes : coordonnées (annuaire de l'administration),
+finances (OFGL), compétences intercommunales (BANATIC), marchés publics (DECP consolidées), projets
+du Fonds vert, programmes nationaux, jeux publiés sur data.gouv.fr et liens vers les documents.
+
+L'application doit pouvoir joindre `api-lannuaire.service-public.gouv.fr`, `data.ofgl.fr`,
+`tabular-api.data.gouv.fr`, `opendata.caissedesdepots.fr` et `static.data.gouv.fr`. Les marchés
+publics sont lus dans un fichier d'environ 280 Mo, téléchargé à la demande, au plus une fois par jour.
+
+Les compétences sont embarquées dans `donnees/`. Pour les rafraîchir (après un renouvellement
+ou une fusion) :
+
+```bash
+python outils/maj_competences.py
+```
+
 ## Élus de la collectivité
 
 L'onglet **👥 Élus** liste les élus du territoire recherché, d'après le

@@ -15,6 +15,7 @@ import contextlib
 import carte
 import charte
 import elus
+import onglet_seance
 import reperes
 import ui
 import web
@@ -1723,7 +1724,7 @@ if data:
                 st.session_state.messages = []
 
             # --- ONGLET ---
-            tab1, tab2, tab3 = st.tabs(["Note", "Carte des communes", "Liste des élus"])
+            tab1, tab4, tab2, tab3 = st.tabs(["Note", "Préparer la séance", "Carte des communes", "Liste des élus"])
 
             with tab1:
                 indicators = get_territory_indicators(row['CODE'], type_col)
@@ -2005,6 +2006,14 @@ if data:
 
             with tab3:
                 render_elus(row['CODE'], type_col, row['TITLE'])
+
+            with tab4:
+                try:
+                    communes = load_pop_data_cached()
+                except requests.exceptions.RequestException as e:
+                    print(f"Erreur de lecture des communes : {e}")
+                    communes = None
+                onglet_seance.afficher(row['CODE'], type_col, row['TITLE'], label_type, communes, EXA_KEY)
 
         else:
             st.warning("Aucun territoire ne correspond à cette recherche.")

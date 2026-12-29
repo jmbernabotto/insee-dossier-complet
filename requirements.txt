@@ -11,3 +11,4 @@ python-dotenv
 fpdf2
 matplotlib
 contextily
+pyarrow
