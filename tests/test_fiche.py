@@ -21,6 +21,7 @@ def donnees(n=40):
         ("Dépenses de fonctionnement", 200.0), ("Frais de personnel", 80.0),
         ("Epargne brute", 50.0), ("Encours de dette", 150.0))}
     return {
+        "numerique": {"delegue": {"date": "2025-01-01"}, "lieux": 40},
         "titre": LONG, "type": "EPCI", "contact": {"adresse": LONG},
         "chiffres": [("Population", "1", "habitants")] * 4, "constats": [LONG] * 4,
         "elus": [(LONG, LONG)] * n, "finances": (annees, table), "desendettement": 3.0,
