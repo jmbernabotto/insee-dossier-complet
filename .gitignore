@@ -3,3 +3,5 @@
 __pycache__/
 node_modules/
 .DS_Store
+# Documents collectés, dont ceux confiés par des clients : jamais dans le dépôt
+corpus_local/

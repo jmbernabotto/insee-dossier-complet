@@ -15,6 +15,7 @@ import contextlib
 import carte
 import charte
 import elus
+import onglet_corpus
 import onglet_seance
 import reperes
 import ui
@@ -63,6 +64,7 @@ APP_TITLE = get_secret("OPENROUTER_APP_NAME", "Dossier INSEE Expert")
 
 INSEE_KEY = get_secret("INSEE_API_KEY")
 EXA_KEY = get_secret("EXA_API_KEY")
+CORPUS_DIR = get_secret("CORPUS_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus_local")
 
 SYSTEM_PROMPT = """Tu es un expert en démographie et géographie française, spécialisé dans l'analyse des données INSEE
 et des élus des collectivités.
@@ -1736,7 +1738,8 @@ if data:
                 st.session_state.messages = []
 
             # --- ONGLET ---
-            tab1, tab4, tab2, tab3 = st.tabs(["Note", "Préparer la séance", "Carte des communes", "Liste des élus"])
+            tab1, tab4, tab5, tab2, tab3 = st.tabs(["Note", "Préparer la séance", "Corpus", "Carte des communes",
+                                                     "Liste des élus"])
 
             with tab1:
                 indicators = get_territory_indicators(row['CODE'], type_col)
@@ -2028,6 +2031,10 @@ if data:
                 onglet_seance.afficher(row['CODE'], type_col, row['TITLE'], label_type, communes, EXA_KEY,
                                         indicators, note, get_elus,
                                         completer if OPENROUTER_KEY else None)
+
+            with tab5:
+                onglet_corpus.afficher(row['CODE'], type_col, row['TITLE'], communes, EXA_KEY,
+                                       completer if OPENROUTER_KEY else None, CORPUS_DIR)
 
         else:
             st.warning("Aucun territoire ne correspond à cette recherche.")
