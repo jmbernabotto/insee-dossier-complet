@@ -1,9 +1,14 @@
 """Onglet « Corpus » : les documents d'une collectivité, interrogeables et exportables."""
+import datetime
+
 import requests
 import streamlit as st
 
 import corpus
+import exploitation
+import fiche
 import onglet_seance
+import seance
 
 ERREURS = (requests.exceptions.RequestException, ValueError, KeyError, OSError, RuntimeError)
 _texte, _lien = onglet_seance._texte, onglet_seance._lien
@@ -85,6 +90,7 @@ def _depot(dossier, territoire):
         try:
             if fichier.name.lower().endswith(".zip"):
                 documents = corpus.reprendre(fichier.getvalue())
+                exploitation.fusionner(dossier, territoire, corpus.reprendre_suivi(fichier.getvalue()))
             else:
                 pages = corpus.pages_fichier(fichier.name, fichier.getvalue())
                 if not pages:
@@ -99,7 +105,98 @@ def _depot(dossier, territoire):
     st.rerun()
 
 
-def _contenu(dossier, territoire, titre, documents):
+def _inclure_confies(territoire, documents, cle):
+    confies = [d for d in documents if d["confie"]]
+    return bool(confies) and st.checkbox(
+        f"Inclure les {len(confies)} document(s) confié(s) : leurs extraits partiront vers le modèle "
+        "(OpenRouter)", value=False, key=f"{cle}_{territoire}")
+
+
+def _competences(code, kind, communes):
+    siren = onglet_seance._siren_epci(code, kind, communes)
+    groupement = onglet_seance._essayer(lambda: seance.lire_competences(siren)[0]) if siren else None
+    return fiche.themes(groupement["competences"]) if groupement else []
+
+
+def _preparer(dossier, territoire, code, kind, titre, communes, documents, interroger):
+    st.markdown("#### Préparer la formation")
+    if not interroger:
+        st.info("La synthèse et les exercices demandent une clé OpenRouter (`OPENROUTER_API_KEY`).")
+        return
+    inclure = _inclure_confies(territoire, documents, "confies_preparer")
+    consultes = [d for d in documents if inclure or not d["confie"]]
+    public = st.radio("Public de la formation", exploitation.PUBLICS, horizontal=True, key=f"public_{territoire}")
+    gauche, droite = st.columns(2)
+    demande = None
+    if gauche.button("Rédiger la synthèse avant formation", width="stretch"):
+        demande = "Synthèse avant formation"
+    if droite.button("Proposer des exercices", width="stretch"):
+        demande = f"Exercices pour les {public.lower()}"
+    if demande:
+        extraits = exploitation.passages(consultes)
+        if not extraits:
+            st.warning("Aucun passage exploitable dans les documents retenus.")
+        else:
+            messages = (exploitation.messages_synthese(extraits, titre) if demande.startswith("Synthèse")
+                        else exploitation.messages_exercices(extraits, titre, public,
+                                                             _competences(code, kind, communes)))
+            try:
+                with st.spinner("Rédaction à partir du corpus (une à deux minutes)..."):
+                    texte = interroger(messages)
+                douteuses = exploitation.citations_inconnues(texte, len(extraits))
+                if douteuses:
+                    texte = (f"> À vérifier : la réponse cite des extraits qui n'existent pas "
+                             f"({', '.join(map(str, douteuses))}).\n\n{texte}")
+                texte += "\n\n## Sources\n\n" + "\n".join(f"- {s}" for s in exploitation.sources(extraits))
+                exploitation.garder_production(dossier, territoire, demande, texte)
+            except ERREURS as e:
+                st.warning(f"Le modèle n'a pas répondu : {e}")
+
+    for nom, production in exploitation.charger(dossier, territoire)["productions"].items():
+        with st.expander(f"{nom} (rédigé le {onglet_seance._date(production['date'])})",
+                         expanded=nom == demande):
+            st.markdown(production["texte"].replace("$", "\\$"))
+            st.download_button("Télécharger", production["texte"], mime="text/markdown",
+                               file_name=f"{'-'.join(corpus.mots(nom))}_{territoire}.md",
+                               key=f"dl_{territoire}_{nom}")
+    st.caption("Textes rédigés par l'IA : relisez-les et vérifiez les citations avant de les utiliser.")
+
+
+def _notes(dossier, territoire):
+    st.markdown("#### Notes de séance")
+    notes = exploitation.charger(dossier, territoire)["notes"]
+    if notes and notes[0]["a_reprendre"]:
+        st.info(f"À reprendre depuis le {onglet_seance._date(notes[0]['date'])} : "
+                f"{_texte(notes[0]['a_reprendre'])}")
+    with st.form(f"note_{territoire}", clear_on_submit=True):
+        jour = st.date_input("Date de la séance", value=datetime.date.today(), format="DD/MM/YYYY")
+        public = st.radio("Public", exploitation.PUBLICS, horizontal=True)
+        texte = st.text_area("Ce qui s'est dit, les questions posées, les réactions")
+        suite = st.text_input("À reprendre la prochaine fois")
+        if st.form_submit_button("Enregistrer la note") and (texte.strip() or suite.strip()):
+            exploitation.ajouter_note(dossier, territoire, jour.isoformat(), public, texte, suite)
+            st.rerun()
+    if notes:
+        with st.expander(f"{len(notes)} note(s) enregistrée(s)"):
+            for n in notes:
+                st.markdown(f"**{onglet_seance._date(n['date'])}** ({n['public'].lower()})  \n{_texte(n['notes'])}")
+                if n["a_reprendre"]:
+                    st.caption(f"À reprendre : {_texte(n['a_reprendre'])}")
+    st.caption("Vos notes restent dans le corpus et son export ; elles ne sont pas envoyées au modèle.")
+
+
+def _export(dossier, territoire, titre, documents):
+    suivi = exploitation.charger(dossier, territoire)
+    if not documents and not suivi["notes"]:
+        return
+    st.download_button("Exporter le corpus (.zip)",
+                       corpus.exporter(documents, titre, suivi, exploitation.fichiers_export(suivi)),
+                       file_name=f"corpus_{territoire}.zip", mime="application/zip")
+    st.caption("Documents, synthèses et notes. Gardez cet export : il se réimporte ci-dessous si "
+               "l'hébergement efface son disque.")
+
+
+def _contenu(dossier, territoire, documents):
     st.markdown(f"#### Corpus : {len(documents)} document(s)")
     for doc in documents:
         ligne, bouton = st.columns([6, 1])
@@ -113,17 +210,11 @@ def _contenu(dossier, territoire, titre, documents):
         if bouton.button("Retirer", key=f"retirer_{territoire}_{doc['id']}"):
             corpus.supprimer(dossier, territoire, doc["id"])
             st.rerun()
-    st.download_button("Exporter le corpus (.zip)", corpus.exporter(documents, titre),
-                       file_name=f"corpus_{territoire}.zip", mime="application/zip")
-    st.caption("Gardez cet export : il se réimporte ci-dessus si l'hébergement efface son disque.")
 
 
 def _questions(territoire, titre, documents, interroger):
     st.markdown("#### Interroger le corpus")
-    confies = [d for d in documents if d["confie"]]
-    inclure = bool(confies) and st.checkbox(
-        f"Inclure les {len(confies)} document(s) confié(s) : leurs extraits partiront vers le modèle "
-        "(OpenRouter)", value=False, key=f"confies_{territoire}")
+    inclure = _inclure_confies(territoire, documents, "confies")
     with st.form(f"question_{territoire}"):
         question = st.text_input("Votre question",
                                  placeholder="Quelles sont les priorités numériques de la collectivité ?")
@@ -171,9 +262,12 @@ def afficher(code, kind, titre, communes, cle_exa, interroger, dossier):
         st.warning("Non ajoutés : " + " ; ".join(_texte(e) for e in echecs))
     documents = corpus.lister(dossier, territoire)
     if documents:
+        _preparer(dossier, territoire, code, kind, titre, communes, documents, interroger)
         _questions(territoire, titre, documents, interroger)
-        _contenu(dossier, territoire, titre, documents)
+        _contenu(dossier, territoire, documents)
     else:
         st.caption("Aucun document pour ce territoire. Collectez les documents publics ou déposez les vôtres.")
+    _notes(dossier, territoire)
+    _export(dossier, territoire, titre, documents)
     _collecte(dossier, territoire, code, kind, communes, cle_exa, {d["url"] for d in documents if d["url"]})
     _depot(dossier, territoire)

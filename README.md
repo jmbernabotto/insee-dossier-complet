@@ -56,6 +56,8 @@ officiels et sur ccomptes.fr (clé Exa), et vos fichiers (PDF, texte, Markdown).
 sont traitées à partir des passages les plus proches, cités avec le document et, pour un PDF lu
 directement, la page.
 
+- « Préparer la formation » rédige une synthèse ou des exercices (élus ou agents) à partir du corpus,
+  avec ses sources ; les notes de séance gardent ce qui est à reprendre et ne sont jamais envoyées au modèle.
 - Les documents sont rangés dans `corpus_local/` (ou `CORPUS_DIR`), jamais dans le dépôt.
 - Beaucoup d'hébergements effacent leur disque : exportez le corpus, l'archive se réimporte.
 - Un document « confié » n'est envoyé au modèle que si vous cochez la case prévue.

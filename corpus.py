@@ -130,7 +130,7 @@ def _propre(morceau):
     return re.sub(r"[^A-Za-z0-9_-]", "", str(morceau))[:40]
 
 
-def _repertoire(dossier, territoire):
+def repertoire(dossier, territoire):
     return os.path.join(dossier, _propre(territoire) or "inconnu")
 
 
@@ -142,14 +142,14 @@ def document(titre, pages, categorie=AUTRE, url="", annee="", confie=False):
 
 
 def enregistrer(dossier, territoire, doc):
-    chemin = _repertoire(dossier, territoire)
+    chemin = repertoire(dossier, territoire)
     os.makedirs(chemin, exist_ok=True)
     with open(os.path.join(chemin, f"{_propre(doc['id'])}.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False)
 
 
 def lister(dossier, territoire):
-    chemin = _repertoire(dossier, territoire)
+    chemin = repertoire(dossier, territoire)
     if not os.path.isdir(chemin):
         return []
     documents = []
@@ -164,7 +164,7 @@ def lister(dossier, territoire):
 
 
 def supprimer(dossier, territoire, identifiant):
-    chemin = os.path.join(_repertoire(dossier, territoire), f"{_propre(identifiant)}.json")
+    chemin = os.path.join(repertoire(dossier, territoire), f"{_propre(identifiant)}.json")
     if os.path.exists(chemin):
         os.remove(chemin)
 
@@ -245,7 +245,7 @@ def _nom_fichier(texte):
     return "-".join(mots(texte))[:60] or "document"
 
 
-def exporter(documents, collectivite):
+def exporter(documents, collectivite, suivi=None, fichiers=None):
     """Archive zip : un Markdown par document, un sommaire, et corpus.json pour la reprise."""
     memoire = io.BytesIO()
     with zipfile.ZipFile(memoire, "w", zipfile.ZIP_DEFLATED) as z:
@@ -261,21 +261,37 @@ def exporter(documents, collectivite):
             corps = [(f"\n## Page {p['page']}\n\n" if p["page"] else "\n") + p["texte"] for p in doc["pages"]]
             z.writestr(nom, "\n".join(entete) + "\n" + "\n".join(corps) + "\n")
         z.writestr("sommaire.md", "\n".join(sommaire) + "\n")
-        z.writestr("corpus.json", json.dumps({"collectivite": collectivite, "documents": documents},
-                                             ensure_ascii=False))
+        for nom, texte in (fichiers or {}).items():
+            z.writestr(nom, texte)
+        z.writestr("corpus.json", json.dumps({"collectivite": collectivite, "documents": documents,
+                                              **({"suivi": suivi} if suivi else {})}, ensure_ascii=False))
     return memoire.getvalue()
 
 
-def reprendre(contenu):
-    """Documents d'une archive exportée ; rien d'autre que corpus.json n'est lu."""
+def _lire_archive(contenu):
+    """Contenu de corpus.json ; rien d'autre n'est lu dans l'archive."""
     try:
         with zipfile.ZipFile(io.BytesIO(contenu)) as z:
             if z.getinfo("corpus.json").file_size > TAILLE_EXPORT_MAX:
                 raise ValueError("archive trop volumineuse")
-            donnees = json.loads(z.read("corpus.json"))
+            return json.loads(z.read("corpus.json"))
+    except (zipfile.BadZipFile, KeyError) as e:
+        raise ValueError(f"ce fichier n'est pas un export de corpus ({e})") from e
+
+
+def reprendre_suivi(contenu):
+    """Notes et productions d'une archive exportée."""
+    suivi = _lire_archive(contenu).get("suivi")
+    return suivi if isinstance(suivi, dict) else {}
+
+
+def reprendre(contenu):
+    """Documents d'une archive exportée."""
+    donnees = _lire_archive(contenu)
+    try:
         return [document(d["titre"], [{"page": p["page"] if isinstance(p["page"], int) else None,
                                        "texte": str(p["texte"])} for p in d["pages"]],
                          str(d["categorie"]), str(d["url"]), str(d["annee"]), d["confie"])
                 for d in donnees["documents"]]
-    except (zipfile.BadZipFile, KeyError, TypeError) as e:
+    except (KeyError, TypeError) as e:
         raise ValueError(f"ce fichier n'est pas un export de corpus ({e})") from e
