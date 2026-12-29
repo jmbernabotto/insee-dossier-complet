@@ -28,6 +28,10 @@ Avec une clé Exa (`EXA_API_KEY`), il cherche aussi sur le site officiel les rap
 rapports annuels (eau, déchets, développement durable), et relève ce que le dernier rapport d'activité
 dit du numérique. Ces passages alimentent les questions rédigées par l'IA.
 
+La rubrique « Maturité numérique et IA » indique si un délégué à la protection des données est
+déclaré à la CNIL, les pages du site officiel sur les algorithmes et l'IA (clé Exa), et les lieux de
+médiation numérique du territoire.
+
 L'application doit pouvoir joindre `api-lannuaire.service-public.gouv.fr`, `data.ofgl.fr`,
 `tabular-api.data.gouv.fr`, `opendata.caissedesdepots.fr` et `static.data.gouv.fr`. Les marchés
 publics sont lus dans un fichier d'environ 280 Mo, téléchargé à la demande, au plus une fois par jour.

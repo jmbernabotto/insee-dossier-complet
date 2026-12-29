@@ -9,6 +9,7 @@ import requests
 import streamlit as st
 
 import fiche
+import maturite
 import questions_ia
 import rapports
 import seance
@@ -23,6 +24,15 @@ _finances = st.cache_data(ttl=JOUR, show_spinner=False)(seance.finances)
 _fonds_vert = st.cache_data(ttl=JOUR, show_spinner=False)(seance.fonds_vert)
 _programmes = st.cache_data(ttl=JOUR, show_spinner=False)(seance.programmes)
 _publications = st.cache_data(ttl=JOUR, show_spinner=False)(seance.publications)
+
+
+_delegue = st.cache_data(ttl=JOUR, show_spinner=False)(maturite.delegue)
+_mediation = st.cache_data(ttl=JOUR, show_spinner=False)(maturite.mediation)
+
+
+@st.cache_data(ttl=JOUR, show_spinner=False)
+def _algorithmes(_cle, nom, site):
+    return maturite.algorithmes(_cle, nom, site)
 
 
 @st.cache_data(ttl=JOUR, show_spinner=False)
@@ -47,6 +57,10 @@ def _rubrique(titre, fonction):
     except ERREURS as e:
         print(f"Erreur séance ({titre}) : {e}")
         st.warning("Source momentanément indisponible. Rouvrez le dossier pour réessayer.")
+
+
+def _date(iso):
+    return "/".join(reversed(iso.split("-"))) if iso else "date inconnue"
 
 
 def _euros(montant):
@@ -154,6 +168,17 @@ def donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get
                            "passages": trouves["passages"]}
                 break
 
+    numerique = {}
+    if siren:
+        trouve = _essayer(lambda: (_delegue(siren),))  # None en cas de panne, (None,) si non déclaré
+        if trouve:
+            numerique["delegue"] = trouve[0]
+    codes = maturite.codes_communes(code, kind, communes)
+    if codes:
+        lieux = _essayer(lambda: _mediation(codes))
+        if lieux is not None:
+            numerique["lieux"] = len(lieux)
+
     projets = _essayer(lambda: _fonds_vert(code, kind), [])
     marches = None
     if siren and siren == siren_marches:
@@ -165,7 +190,7 @@ def donnees_fiche(code, kind, titre, type_label, communes, indicators, note, get
         "groupement": groupement,
         "programmes": _essayer(lambda: _programmes(code, kind), []),
         "projets": sorted(projets, key=lambda p: (p["annee"], p["montant"] or 0), reverse=True),
-        "marches": marches, "rapport": rapport,
+        "marches": marches, "rapport": rapport, "numerique": numerique,
     }
 
 
@@ -237,6 +262,49 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
             st.markdown("\n".join(f"- {_texte(c)}{f' ({_texte(p)})' if p else ''}"
                                   for c, p in groupement["competences"]))
         st.caption(f"Source : BANATIC (ministère de l'Intérieur), export du {date}.")
+
+    def maturite_numerique():
+        st.markdown("**Délégué à la protection des données**")
+        if not siren:
+            st.write("SIREN inconnu : la désignation ne peut pas être vérifiée.")
+        else:
+            designation = _delegue(siren)
+            if designation:
+                suite = " ; ".join(_texte(x) for x in (designation["type"].lower(), designation["organisme"],
+                                                       designation["contact"]) if x)
+                st.write(f"Désignation déclarée à la CNIL le {_date(designation['date'])} ({suite}).")
+            else:
+                st.write("Aucune désignation trouvée sous ce SIREN dans la liste de la CNIL. À confirmer : "
+                         "un organisme public doit en désigner un.")
+
+        st.markdown("**Algorithmes et intelligence artificielle**")
+        st.caption(maturite.OBLIGATION_ALGORITHMES)
+        if not contact or not contact["site"]:
+            st.write("Site officiel inconnu.")
+        elif not cle_exa:
+            st.write("Avec une clé Exa, le site officiel est fouillé ici.")
+        else:
+            pages = _algorithmes(cle_exa, contact["nom"], contact["site"])
+            if pages:
+                st.markdown("Pages du site officiel qui abordent le sujet, à lire pour savoir s'il s'agit "
+                            "d'un registre :\n\n" + "\n".join(f"- {_lien(p['titre'], p['url'])}" for p in pages))
+            else:
+                st.write("Aucune page trouvée sur le site officiel à ce sujet.")
+
+        st.markdown("**Médiation numérique sur le territoire**")
+        codes = maturite.codes_communes(code, kind, communes)
+        if not codes:
+            st.write("Non détaillée à cette échelle.")
+            return
+        lieux = _mediation(codes)
+        if not lieux:
+            st.write("Aucun lieu recensé par la cartographie nationale.")
+            return
+        st.write(f"{len(lieux)} lieux recensés dans {len({l['commune'] for l in lieux})} commune(s).")
+        st.dataframe(pd.DataFrame(
+            [{"Commune": l["commune"], "Lieu": l["nom"], "Services": ", ".join(l["services"]),
+              "Mis à jour": l["maj"]} for l in lieux]), hide_index=True, width="stretch")
+        st.caption("Sources : CNIL et Cartographie nationale des lieux de médiation numérique (data.gouv.fr).")
 
     def marches():
         if not siren:
@@ -342,6 +410,7 @@ def afficher(code, kind, titre, type_label, communes, cle_exa, indicators, note,
     st.caption(f"Dossier consulté le {datetime.date.today().strftime('%d/%m/%Y')}. Sources ouvertes, à vérifier "
                "avant la séance.")
     for nom, fonction in (("Contacts", contacts), ("Finances", finances), ("Compétences", competences),
+                          ("Maturité numérique et IA", maturite_numerique),
                           ("Marchés publics", marches), ("Projets et programmes", projets),
                           ("Données publiées par la collectivité", publications),
                           ("Rapports d'activité et rapports annuels", annuels),

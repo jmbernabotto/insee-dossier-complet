@@ -216,6 +216,16 @@ def _mettre_en_page(donnees, densite):
         if numerique:
             bas_droite = _texte(pdf, droite, bas_droite, COLONNE,
                                 "Numérique : " + couper(" ; ".join(numerique), longueur), 8)
+    numerique = donnees.get("numerique") or {}
+    faits = []
+    if "delegue" in numerique:
+        designation = numerique["delegue"]
+        faits.append(f"délégué à la protection des données déclaré ({designation['date'][:4]})" if designation
+                     else "délégué à la protection des données non trouvé")
+    if "lieux" in numerique:
+        faits.append(f"{numerique['lieux']} lieux de médiation numérique")
+    if faits:
+        bas_droite = _texte(pdf, droite, bas_droite, COLONNE, "Maturité : " + ", ".join(faits) + ".", 8)
     y = max(gauche, bas_droite) + 3
 
     # Projets, programmes et marchés
@@ -262,7 +272,7 @@ def _mettre_en_page(donnees, densite):
 
     _texte(pdf, MARGE, BAS + 3, LARGEUR,
            "Sources : INSEE, annuaire de l'administration, Répertoire national des élus, OFGL, BANATIC, "
-           "Fonds vert, Caisse des Dépôts, DECP, sites officiels. Données ouvertes à vérifier avant la séance.", 6.5, doux=True)
+           "Fonds vert, Caisse des Dépôts, DECP, CNIL, médiation numérique, sites officiels. Données ouvertes à vérifier avant la séance.", 6.5, doux=True)
     return pdf, y
 
 

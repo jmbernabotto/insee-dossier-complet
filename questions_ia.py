@@ -44,6 +44,12 @@ def resume(donnees):
                for p in (donnees.get("projets") or [])[:8]]
     lignes += [f"Marché numérique {m['date'][:4]} : {fiche.couper(m['objet'], 160)} ({fiche.euros(m['montant'])})"
                for m in [m for m in donnees.get("marches") or [] if m["numerique"]][:8]]
+    numerique = donnees.get("numerique") or {}
+    if "delegue" in numerique:
+        lignes.append("Délégué à la protection des données : "
+                      + ("désignation déclarée à la CNIL" if numerique["delegue"] else "non trouvé dans la liste CNIL"))
+    if "lieux" in numerique:
+        lignes.append(f"Lieux de médiation numérique sur le territoire : {numerique['lieux']}")
     rapport = donnees.get("rapport")
     if rapport and rapport["passages"]:
         lignes.append(f"Extraits du rapport d'activité {rapport['annee']} de {rapport['auteur']} :")
