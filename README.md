@@ -12,6 +12,12 @@ le plus peuplé. L'écran et le PDF partagent les mêmes constats et les jetons 
 (licence SIL OFL, voir `static/fonts/LICENSE`) est servie par l'application : aucun appel à un
 service de polices externe.
 
+## Carte des communes
+
+Les indicateurs (`carte.py`) viennent de l'API Melodi de l'INSEE, au dernier millésime publié
+(recensement et Filosofi 2023 à ce jour). Les communes couvertes par le secret statistique
+restent sans valeur.
+
 ## Élus de la collectivité
 
 L'onglet **👥 Élus** liste les élus du territoire recherché, d'après le
