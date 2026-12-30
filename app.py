@@ -19,6 +19,7 @@ import geodashboard
 import onglet_corpus
 import onglet_seance
 import reperes
+import tuiles
 import ui
 import web
 
@@ -1635,6 +1636,36 @@ def render_note(code, kind, title, type_label, indicators):
     return note
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_observations_tuiles(jeu, geos):
+    """Une erreur est levée, donc jamais mise en cache."""
+    return tuiles.charger(jeu, geos, INSEE_KEY)
+
+
+def afficher_tuiles(code, kind):
+    """Emploi, logement et déplacements, comparés au département et à la France."""
+    departement = reperes.departement_principal(load_pop_data_cached(), code, kind)
+    zones = tuiles.zones(code, kind, departement)
+    geos = tuple(geo for _, geo in zones)
+    st.markdown("#### Emploi, logement et déplacements")
+    observations, en_panne = {}, []
+    with chargement("Lecture du recensement..."):
+        for jeu in tuiles.JEUX:
+            try:
+                observations[jeu] = get_observations_tuiles(jeu, geos)
+            except (requests.RequestException, ValueError) as e:
+                print(f"Tuiles, jeu {jeu} : {e}")
+                en_panne.append(jeu)
+    if en_panne:
+        st.warning(f"L'INSEE n'a pas répondu pour : {', '.join(en_panne)}.")
+        st.button("Réessayer", key="reessayer_tuiles")
+    if observations:
+        st.markdown(tuiles.html(tuiles.calculer(observations, geos), [nom for nom, _ in zones]),
+                    unsafe_allow_html=True)
+        st.caption("Recensement de la population, INSEE (API Melodi). Les parts sont calculées "
+                   "à partir des effectifs publiés.")
+
+
 st.title("Dossier INSEE")
 
 # Mapping pour l'API INSEE (Uniquement les points d'entrée validés 200 OK)
@@ -1767,6 +1798,7 @@ if data:
                 indicators = get_territory_indicators(row['CODE'], type_col)
                 
                 note = render_note(row['CODE'], type_col, row['TITLE'], label_type, indicators)
+                afficher_tuiles(row['CODE'], type_col)
 
                 prefix = "EPCI" if type_col in ["EPCI", "intercommunalites"] else ("COM" if type_col == "communes" else ("DEP" if type_col == "departements" else "REG"))
                 url_insee = f"https://www.insee.fr/fr/statistiques/2011101?geo={prefix}-{row['CODE']}"

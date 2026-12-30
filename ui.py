@@ -142,6 +142,14 @@ CSS = f"""<style>
 .note-ages small {{ font-size:.8rem; color:var(--soft); min-width:3.4rem; text-align:right; }}
 .note-caption {{ font-size:.8rem; color:var(--soft); margin:10px 0 0; }}
 .stApp .note-sources li {{ margin:0 0 4px; font-size:.875rem; }}
+.tuiles {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:14px; }}
+.tuile {{ border:1px solid var(--light); border-top:3px solid var(--blue); border-radius:4px; padding:14px; }}
+.stApp .tuile h4 {{ font-size:.9rem; font-weight:700; color:var(--blue); padding:0; margin:0; }}
+.stApp .tuile p {{ margin:6px 0 0; }}
+.stApp .tuile .tuile-chiffre {{ font-size:2rem; color:var(--blue); line-height:1.2; }}
+.tuile small {{ display:block; color:var(--soft); }}
+.stApp .tuile ul {{ list-style:none; margin:10px 0 0; padding:8px 0 0; border-top:1px solid var(--light); }}
+.stApp .tuile li {{ display:flex; justify-content:space-between; gap:8px; margin:0; padding:0; font-size:.85rem; }}
 @media (max-width:720px) {{
   .note-row {{ grid-template-columns:minmax(0,1fr); gap:14px; }}
   .note-head h2 {{ font-size:1.7rem; }}
