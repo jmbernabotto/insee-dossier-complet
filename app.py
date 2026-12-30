@@ -15,6 +15,7 @@ import contextlib
 import carte
 import charte
 import elus
+import geodashboard
 import onglet_corpus
 import onglet_seance
 import reperes
@@ -1914,6 +1915,12 @@ if data:
                                 with chat_area:
                                     st.markdown(sources)
                             st.session_state.messages.append({"role": "assistant", "content": response + sources})
+
+                themes = geodashboard.markdown(row['CODE'], type_col)
+                if themes:
+                    st.markdown("#### Autres indicateurs par thème")
+                    st.markdown(themes)
+                    st.caption("Tableaux de bord de geodashboard.fr pour ce territoire (site indépendant).")
 
                 st.divider()
                 st.markdown("#### Aller plus loin")
