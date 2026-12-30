@@ -116,3 +116,26 @@ def html(tuiles, noms):
         cartes.append(f'<article class="tuile"><h4>{escape(t["titre"])}</h4>{chiffre}'
                       f"<small>{legende}</small><ul>{lignes}</ul></article>")
     return f'<div class="tuiles">{"".join(cartes)}</div>'
+
+
+def disponibles(tuiles):
+    """Les tuiles renseignées pour le territoire lui-même."""
+    return [t for t in tuiles if t["valeurs"][0] is not None]
+
+
+def pour_contexte(tuiles, noms):
+    """{libellé: valeur et repères} pour les données transmises à l'assistant."""
+    contexte = {}
+    for t in disponibles(tuiles):
+        ici, *reperes = t["valeurs"]
+        repere = " ; ".join(f"{n} : {_pourcent(v)}" for n, v in zip(noms[1:], reperes))
+        cle = f"Recensement {t['annee']} - {t['titre']} (% {t['base']})"
+        contexte[cle] = _pourcent(ici) + (f" ({repere})" if repere else "")
+    return contexte
+
+
+def tableau(tuiles, noms):
+    """(en-têtes, lignes) pour le PDF."""
+    entetes = [f"Recensement {max((t['annee'] for t in tuiles), default='')}".strip(), *noms]
+    lignes = [[t["titre"], *(_pourcent(v) for v in t["valeurs"])] for t in disponibles(tuiles)]
+    return entetes, lignes

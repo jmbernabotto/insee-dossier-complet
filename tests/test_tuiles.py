@@ -32,6 +32,17 @@ class TuilesTest(unittest.TestCase):
         self.assertEqual([g for _, g in tuiles.zones("248100737", "EPCI", "81")],
                          ["EPCI-248100737", "DEP-81", "FRANCE-F"])
 
+    def test_pdf_and_assistant_only_get_known_values(self):
+        lignes = [obs("2026-COM-1", "2023", 15, EMPSTA_ENQ="2"),
+                  obs("2026-COM-1", "2023", 100, EMPSTA_ENQ="1T2")]
+        calcul = tuiles.calculer({"emploi": lignes}, ["COM-1", "FRANCE-F"])
+        noms = ["Ce territoire", "France"]
+        self.assertEqual(list(tuiles.pour_contexte(calcul, noms).values()),
+                         ["15,0 % (France : non disponible)"])
+        entetes, rangs = tuiles.tableau(calcul, noms)
+        self.assertEqual((entetes, rangs), (["Recensement 2023", "Ce territoire", "France"],
+                                            [["Taux de chômage", "15,0 %", "non disponible"]]))
+
 
 if __name__ == "__main__":
     unittest.main()
