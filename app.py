@@ -799,6 +799,9 @@ def build_ai_context(code, kind, indicators):
         if _has_context_value(value):
             context[f"Démographie - {key}"] = value
 
+    calcul, noms, _ = lire_tuiles(code, kind)
+    context.update(tuiles.pour_contexte(calcul, noms))
+
     return context
 
 
@@ -913,6 +916,35 @@ def _pdf_section(pdf, title):
     pdf.set_font(charte.POLICE, "B", 10)
     pdf.cell(0, 7, pdf_safe(f"  {title}"), ln=True, fill=True)
     pdf.ln(1)
+
+
+def _pdf_tuiles(pdf, code, kind):
+    """Tableau des parts du recensement, avec les mêmes repères qu'à l'écran."""
+    calcul, noms, en_panne = lire_tuiles(code, kind)
+    entetes, lignes = tuiles.tableau(calcul, noms)
+    largeurs = [70] + [120 / max(len(noms), 1)] * len(noms)
+    pdf.set_text_color(*charte.rvb(charte.TEXTE_DOUX))
+    pdf.set_font(charte.POLICE, "", 8)
+    if en_panne:
+        pdf.multi_cell(190, 5, pdf_safe(f"L'INSEE n'a pas répondu pour : {', '.join(en_panne)}."),
+                       new_x="LMARGIN", new_y="NEXT")
+    if not lignes:
+        pdf.cell(0, 6, "  Données non disponibles pour ce territoire.", ln=True)
+        return
+
+    for rang, ligne in enumerate([entetes, *lignes]):
+        if pdf.get_y() + 6 > pdf.h - pdf.b_margin:
+            pdf.add_page()
+        pdf.set_font(charte.POLICE, "B" if rang == 0 else "", 8)
+        pdf.set_text_color(*charte.rvb(charte.BLEU if rang == 0 else charte.TEXTE_DOUX))
+        pdf.set_fill_color(242, 244, 245)
+        for colonne, (texte, largeur) in enumerate(zip(ligne, largeurs)):
+            pdf.cell(largeur, 6, pdf_safe(texte), align="L" if colonne == 0 else "R", fill=rang % 2 == 1)
+        pdf.ln(6)
+    pdf.set_text_color(*charte.rvb(charte.TEXTE_DOUX))
+    pdf.set_font(charte.POLICE, "", 7)
+    pdf.multi_cell(190, 4, pdf_safe("Chômage au sens du recensement, différent du taux trimestriel."),
+                   new_x="LMARGIN", new_y="NEXT")
 
 
 def _pdf_elus(pdf, code, kind):
@@ -1115,13 +1147,17 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
         pdf.set_font(charte.POLICE, "", 8)
         pdf.cell(0, 6, "  Données non disponibles pour ce territoire.", ln=True)
 
-    # ── SECTION 5 : TOUTES LES AUTRES DONNÉES ────────────────────
+    # ── SECTION 5 : EMPLOI, LOGEMENT, DÉPLACEMENTS ───────────────
+    _pdf_section(pdf, "5. Emploi, logement et déplacements")
+    _pdf_tuiles(pdf, code, _kind)
+
+    # ── SECTION 6 : TOUTES LES AUTRES DONNÉES ────────────────────
     already_shown = set(territoire_keys + revenus_keys + pauvrete_keys +
                         ["URL Dossier INSEE", "Surface (ha)"])
     remaining = {k: v for k, v in all_data.items()
                  if k not in already_shown and v is not None}
     if remaining:
-        _pdf_section(pdf, "5. Données complémentaires")
+        _pdf_section(pdf, "6. Données complémentaires")
         for i, (k, v) in enumerate(remaining.items()):
             _pdf_row(pdf, k, v, i % 2 == 0)
 
@@ -1172,7 +1208,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
                      not m['content'].startswith("Bonjour !")]
         if exchanges:
             pdf.add_page()
-            _pdf_section(pdf, "6. Analyse de l'assistant IA")
+            _pdf_section(pdf, "7. Analyse de l'assistant IA")
             pdf.set_font(charte.POLICE, "", 8)
             pdf.set_text_color(30, 30, 30)
             for content, role in exchanges:
@@ -1642,26 +1678,34 @@ def get_observations_tuiles(jeu, geos):
     return tuiles.charger(jeu, geos, INSEE_KEY)
 
 
-def afficher_tuiles(code, kind):
-    """Emploi, logement et déplacements, comparés au département et à la France."""
+def lire_tuiles(code, kind):
+    """(tuiles, noms des zones, jeux en panne) : partagé par l'écran, le PDF et l'assistant."""
+    if kind not in tuiles.PREFIXES:
+        return [], [], []
     departement = reperes.departement_principal(load_pop_data_cached(), code, kind)
     zones = tuiles.zones(code, kind, departement)
     geos = tuple(geo for _, geo in zones)
-    st.markdown("#### Emploi, logement et déplacements")
     observations, en_panne = {}, []
+    for jeu in tuiles.JEUX:
+        try:
+            observations[jeu] = get_observations_tuiles(jeu, geos)
+        except (requests.RequestException, ValueError) as e:
+            print(f"Tuiles, jeu {jeu} : {e}")
+            en_panne.append(jeu)
+    calcul = tuiles.calculer(observations, geos) if observations else []
+    return calcul, [nom for nom, _ in zones], en_panne
+
+
+def afficher_tuiles(code, kind):
+    """Emploi, logement et déplacements, comparés au département et à la France."""
+    st.markdown("#### Emploi, logement et déplacements")
     with chargement("Lecture du recensement..."):
-        for jeu in tuiles.JEUX:
-            try:
-                observations[jeu] = get_observations_tuiles(jeu, geos)
-            except (requests.RequestException, ValueError) as e:
-                print(f"Tuiles, jeu {jeu} : {e}")
-                en_panne.append(jeu)
+        calcul, noms, en_panne = lire_tuiles(code, kind)
     if en_panne:
         st.warning(f"L'INSEE n'a pas répondu pour : {', '.join(en_panne)}.")
         st.button("Réessayer", key="reessayer_tuiles")
-    if observations:
-        st.markdown(tuiles.html(tuiles.calculer(observations, geos), [nom for nom, _ in zones]),
-                    unsafe_allow_html=True)
+    if calcul:
+        st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
         st.caption("Recensement de la population, INSEE (API Melodi). Les parts sont calculées "
                    "à partir des effectifs publiés.")
 
