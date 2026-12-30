@@ -29,7 +29,9 @@ rapports annuels (eau, déchets, développement durable), et relève ce que le d
 dit du numérique. Ces passages alimentent les questions rédigées par l'IA.
 
 La note de territoire affiche aussi des tuiles emploi, logement et déplacements, calculées depuis le
-recensement (API Melodi) et comparées au département et à la France.
+recensement (API Melodi) et comparées au département et à la France. S'y ajoutent les équipements et
+services (base permanente, API Melodi) et l'accès aux médecins généralistes (APL de la DREES, embarqué ;
+à rafraîchir avec `python outils/maj_apl.py`).
 
 La rubrique « Maturité numérique et IA » indique si un délégué à la protection des données est
 déclaré à la CNIL, les pages du site officiel sur les algorithmes et l'IA (clé Exa), et les lieux de

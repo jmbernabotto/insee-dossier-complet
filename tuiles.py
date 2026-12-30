@@ -143,7 +143,10 @@ def pour_contexte(tuiles, noms):
     for t in disponibles(tuiles):
         forme = t.get("format", _pourcent)
         repere = " ; ".join(f"{n} : {forme(v)}" for n, v in zip(noms[1:], t["valeurs"][1:]))
-        if "format" in t:  # densité : un nombre, comparé pour 10 000 habitants
+        if "nature" in t:  # indicateur qui n'est ni une part ni une densité
+            cle = f"{t['nature']} {t['annee']} - {t['titre']} ({t['base']})"
+            detail = repere
+        elif "format" in t:  # densité : un nombre, comparé pour 10 000 habitants
             cle = f"Équipements {t['annee']} - {t['titre']} (nombre)"
             detail = f"{t['base']} ; {repere}" if repere else t["base"]
         else:
