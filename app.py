@@ -1781,16 +1781,19 @@ def lire_equipements(code, kind):
 
 
 def afficher_equipements(code, kind):
-    st.markdown("#### Équipements et services")
     with chargement("Lecture de la base des équipements..."):
         calcul, noms, en_panne = lire_equipements(code, kind)
-    if en_panne:
-        st.warning("L'INSEE n'a pas répondu pour les équipements.")
-        st.button("Réessayer", key="reessayer_equipements")
-    elif calcul:
-        st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
-        st.caption("Base permanente des équipements, INSEE (API Melodi). Repères : nombre pour "
-                   "10 000 habitants. Un praticien compté ici ne prend pas forcément de nouveaux patients.")
+    if not calcul and not en_panne:
+        return
+    # Section ouverte en cas de panne : le bouton « Réessayer » doit rester visible
+    with st.expander("Équipements et services", expanded=en_panne):
+        if en_panne:
+            st.warning("L'INSEE n'a pas répondu pour les équipements.")
+            st.button("Réessayer", key="reessayer_equipements")
+        else:
+            st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
+            st.caption("Base permanente des équipements, INSEE (API Melodi). Repères : nombre pour "
+                       "10 000 habitants. Un praticien compté ici ne prend pas forcément de nouveaux patients.")
 
 
 def lire_medecins(code, kind):
@@ -1805,8 +1808,9 @@ def lire_medecins(code, kind):
 
 def afficher_medecins(code, kind):
     calcul, noms = lire_medecins(code, kind)
-    if calcul:
-        st.markdown("#### Accès aux médecins généralistes")
+    if not calcul:
+        return
+    with st.expander("Accès aux médecins généralistes"):
         st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
         st.caption("Accessibilité potentielle localisée (APL), DREES : elle tient compte des médecins "
                    "des communes voisines et de l'âge des habitants. Ni un délai de rendez-vous, ni un "
@@ -1825,8 +1829,9 @@ def lire_securite(code, kind):
 
 def afficher_securite(code, kind):
     calcul, noms = lire_securite(code, kind)
-    if calcul:
-        st.markdown("#### Sécurité")
+    if not calcul:
+        return
+    with st.expander("Sécurité"):
         st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
         st.caption("Délinquance enregistrée par la police et la gendarmerie (SSMSI), selon le lieu des "
                    "faits. Elle dépend aussi du dépôt de plainte et de l'activité des services : ce "
@@ -1847,8 +1852,9 @@ def lire_risques(code, kind):
 
 def afficher_risques(code, kind):
     calcul, noms, dernier = lire_risques(code, kind)
-    if calcul:
-        st.markdown("#### Risques : catastrophes naturelles")
+    if not calcul:
+        return
+    with st.expander("Risques : catastrophes naturelles"):
         st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
         st.caption(f"{dernier} Arrêtés de reconnaissance (base GASPAR, copie ADEME) ; repères : "
                    "moyenne par commune. Un arrêté constate un sinistre passé : il ne mesure pas "
@@ -1857,16 +1863,18 @@ def afficher_risques(code, kind):
 
 def afficher_tuiles(code, kind):
     """Emploi, logement et déplacements, comparés au département et à la France."""
-    st.markdown("#### Emploi, logement et déplacements")
     with chargement("Lecture du recensement..."):
         calcul, noms, en_panne = lire_tuiles(code, kind)
-    if en_panne:
-        st.warning(f"L'INSEE n'a pas répondu pour : {', '.join(en_panne)}.")
-        st.button("Réessayer", key="reessayer_tuiles")
-    if calcul:
-        st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
-        st.caption("Recensement de la population, INSEE (API Melodi). Les parts sont calculées "
-                   "à partir des effectifs publiés.")
+    if not calcul and not en_panne:
+        return
+    with st.expander("Emploi, logement et déplacements", expanded=bool(en_panne)):
+        if en_panne:
+            st.warning(f"L'INSEE n'a pas répondu pour : {', '.join(en_panne)}.")
+            st.button("Réessayer", key="reessayer_tuiles")
+        if calcul:
+            st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
+            st.caption("Recensement de la population, INSEE (API Melodi). Les parts sont calculées "
+                       "à partir des effectifs publiés.")
 
 
 st.title("Dossier INSEE")
@@ -2001,6 +2009,9 @@ if data:
                 indicators = get_territory_indicators(row['CODE'], type_col)
                 
                 note = render_note(row['CODE'], type_col, row['TITLE'], label_type, indicators)
+                if type_col in tuiles.PREFIXES:
+                    st.markdown("#### Indicateurs par thème")
+                    st.caption("Touchez un thème pour l'ouvrir.")
                 afficher_tuiles(row['CODE'], type_col)
                 afficher_equipements(row['CODE'], type_col)
                 afficher_medecins(row['CODE'], type_col)
