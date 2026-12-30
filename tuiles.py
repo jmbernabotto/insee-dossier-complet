@@ -61,12 +61,17 @@ def zones(code, kind, departement=None):
 
 
 def charger(jeu, geos, cle_insee=None):
-    """Observations d'un jeu pour ces territoires. Lève une erreur si l'API ne répond pas."""
+    """Observations d'un jeu du recensement pour ces territoires."""
     identifiant, filtres = JEUX[jeu]
+    return interroger(identifiant, geos, list(filtres.items()), cle_insee)
+
+
+def interroger(identifiant, geos, filtres, cle_insee=None):
+    """Observations d'un jeu Melodi. Lève une erreur si l'API ne répond pas."""
     entetes = {"Accept": "application/json"}
     if cle_insee:
         entetes["Authorization"] = f"Bearer {cle_insee}"
-    params = [("GEO", g) for g in geos] + list(filtres.items()) + [("maxResult", "10000")]
+    params = [("GEO", g) for g in geos] + filtres + [("maxResult", "10000")]
     for essai in range(3):
         r = requests.get(f"{MELODI}/{identifiant}", params=params, headers=entetes, timeout=30)
         if r.status_code != 429 or essai == 2:
@@ -104,13 +109,22 @@ def _pourcent(v):
     return "non disponible" if v is None else f"{nombre(v, 1)} %"
 
 
+def _ici(t):
+    """Grand chiffre d'une tuile : le sien s'il est fourni, sinon la part du territoire."""
+    if t.get("chiffre") is not None:
+        return t["chiffre"]
+    return t.get("format", _pourcent)(t["valeurs"][0])
+
+
 def html(tuiles, noms):
     cartes = []
     for t in tuiles:
         ici, *reperes = t["valeurs"]
-        lignes = "".join(f"<li><span>{escape(n)}</span><b>{_pourcent(v)}</b></li>"
+        forme = t.get("format", _pourcent)
+        lignes = "".join(f"<li><span>{escape(n)}</span><b>{forme(v)}</b></li>"
                          for n, v in zip(noms[1:], reperes))
-        chiffre = (f'<p class="tuile-chiffre">{_pourcent(ici)}</p>' if ici is not None
+        connu = ici is not None or t.get("chiffre") is not None
+        chiffre = (f'<p class="tuile-chiffre">{_ici(t)}</p>' if connu
                    else '<p class="note-missing">Non disponible</p>')
         legende = escape(" · ".join(x for x in (t["base"], t["annee"]) if x))
         cartes.append(f'<article class="tuile"><h4>{escape(t["titre"])}</h4>{chiffre}'
@@ -127,15 +141,29 @@ def pour_contexte(tuiles, noms):
     """{libellé: valeur et repères} pour les données transmises à l'assistant."""
     contexte = {}
     for t in disponibles(tuiles):
-        ici, *reperes = t["valeurs"]
-        repere = " ; ".join(f"{n} : {_pourcent(v)}" for n, v in zip(noms[1:], reperes))
-        cle = f"Recensement {t['annee']} - {t['titre']} (% {t['base']})"
-        contexte[cle] = _pourcent(ici) + (f" ({repere})" if repere else "")
+        forme = t.get("format", _pourcent)
+        repere = " ; ".join(f"{n} : {forme(v)}" for n, v in zip(noms[1:], t["valeurs"][1:]))
+        if "nature" in t:  # indicateur qui n'est ni une part ni une densité
+            cle = f"{t['nature']} {t['annee']} - {t['titre']} ({t['base']})"
+            detail = repere
+        elif "format" in t:  # densité : un nombre, comparé pour 10 000 habitants
+            cle = f"Équipements {t['annee']} - {t['titre']} (nombre)"
+            detail = f"{t['base']} ; {repere}" if repere else t["base"]
+        else:
+            cle = f"Recensement {t['annee']} - {t['titre']} (% {t['base']})"
+            detail = repere
+        contexte[cle] = _ici(t) + (f" ({detail})" if detail else "")
     return contexte
 
 
-def tableau(tuiles, noms):
-    """(en-têtes, lignes) pour le PDF."""
-    entetes = [f"Recensement {max((t['annee'] for t in tuiles), default='')}".strip(), *noms]
-    lignes = [[t["titre"], *(_pourcent(v) for v in t["valeurs"])] for t in disponibles(tuiles)]
+def tableau(tuiles, noms, libelle="Recensement"):
+    """(en-têtes, lignes) pour le PDF. Un nombre fourni précède la densité du territoire."""
+    entetes = [f"{libelle} {max((t['annee'] for t in tuiles), default='')}".strip(), *noms]
+    lignes = []
+    for t in disponibles(tuiles):
+        forme = t.get("format", _pourcent)
+        ici = forme(t["valeurs"][0])
+        if t.get("chiffre") is not None:
+            ici = f"{t['chiffre']} ({ici})"
+        lignes.append([t["titre"], ici, *(forme(v) for v in t["valeurs"][1:])])
     return entetes, lignes

@@ -15,7 +15,9 @@ import contextlib
 import carte
 import charte
 import elus
+import equipements
 import geodashboard
+import medecins
 import onglet_corpus
 import onglet_seance
 import reperes
@@ -147,7 +149,7 @@ def _contour_territoire(code, kind, name):
         m = {"EPCI": "epcis", "intercommunalites": "epcis", "communes": "communes"}
         url = f"https://geo.api.gouv.fr/{m[kind]}/{clean_code}?format=geojson&geometry=contour"
         try:
-            r = requests.get(url, timeout=10)
+            r = requests.get(url, timeout=30)
             if r.status_code == 200:
                 data = r.json()
                 features = [data] if data.get('type') == 'Feature' else data.get('features', [])
@@ -219,7 +221,7 @@ def _contours_communes(parent_code, parent_kind):
         raise ContourIndisponible("pas de carte communale à cette échelle")
     
     try:
-        r = requests.get(url, timeout=15)
+        r = requests.get(url, timeout=30)
         if r.status_code == 200:
             data = r.json()
             if data.get('features'):
@@ -801,6 +803,9 @@ def build_ai_context(code, kind, indicators):
 
     calcul, noms, _ = lire_tuiles(code, kind)
     context.update(tuiles.pour_contexte(calcul, noms))
+    calcul, noms, _ = lire_equipements(code, kind)
+    context.update(tuiles.pour_contexte(calcul, noms))
+    context.update(tuiles.pour_contexte(*lire_medecins(code, kind)))
 
     return context
 
@@ -918,16 +923,13 @@ def _pdf_section(pdf, title):
     pdf.ln(1)
 
 
-def _pdf_tuiles(pdf, code, kind):
-    """Tableau des parts du recensement, avec les mêmes repères qu'à l'écran."""
-    calcul, noms, en_panne = lire_tuiles(code, kind)
-    entetes, lignes = tuiles.tableau(calcul, noms)
-    largeurs = [70] + [120 / max(len(noms), 1)] * len(noms)
+def _pdf_tableau(pdf, entetes, lignes, message):
+    """Indicateurs en lignes, territoire et repères en colonnes."""
+    largeurs = [70] + [120 / max(len(entetes) - 1, 1)] * (len(entetes) - 1)
     pdf.set_text_color(*charte.rvb(charte.TEXTE_DOUX))
     pdf.set_font(charte.POLICE, "", 8)
-    if en_panne:
-        pdf.multi_cell(190, 5, pdf_safe(f"L'INSEE n'a pas répondu pour : {', '.join(en_panne)}."),
-                       new_x="LMARGIN", new_y="NEXT")
+    if message:
+        pdf.multi_cell(190, 5, pdf_safe(message), new_x="LMARGIN", new_y="NEXT")
     if not lignes:
         pdf.cell(0, 6, "  Données non disponibles pour ce territoire.", ln=True)
         return
@@ -941,10 +943,34 @@ def _pdf_tuiles(pdf, code, kind):
         for colonne, (texte, largeur) in enumerate(zip(ligne, largeurs)):
             pdf.cell(largeur, 6, pdf_safe(texte), align="L" if colonne == 0 else "R", fill=rang % 2 == 1)
         pdf.ln(6)
+
+
+def _pdf_note(pdf, texte):
     pdf.set_text_color(*charte.rvb(charte.TEXTE_DOUX))
     pdf.set_font(charte.POLICE, "", 7)
-    pdf.multi_cell(190, 4, pdf_safe("Chômage au sens du recensement, différent du taux trimestriel."),
-                   new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(190, 4, pdf_safe(texte), new_x="LMARGIN", new_y="NEXT")
+
+
+def _pdf_tuiles(pdf, code, kind):
+    """Tableau des parts du recensement, avec les mêmes repères qu'à l'écran."""
+    calcul, noms, en_panne = lire_tuiles(code, kind)
+    message = f"L'INSEE n'a pas répondu pour : {', '.join(en_panne)}." if en_panne else ""
+    _pdf_tableau(pdf, *tuiles.tableau(calcul, noms), message)
+    _pdf_note(pdf, "Chômage au sens du recensement, différent du taux trimestriel.")
+
+
+def _pdf_equipements(pdf, code, kind):
+    calcul, noms, en_panne = lire_equipements(code, kind)
+    message = "L'INSEE n'a pas répondu pour les équipements." if en_panne else ""
+    _pdf_tableau(pdf, *tuiles.tableau(calcul, noms, "Équipements"), message)
+    _pdf_note(pdf, "Territoire : nombre (pour 10 000 habitants). Repères : pour 10 000 habitants.")
+
+
+def _pdf_medecins(pdf, code, kind):
+    calcul, noms = lire_medecins(code, kind)
+    _pdf_tableau(pdf, *tuiles.tableau(calcul, noms, "APL"), "")
+    _pdf_note(pdf, "DREES : consultations accessibles par habitant et par an, offre des communes "
+                   "voisines comprise.")
 
 
 def _pdf_elus(pdf, code, kind):
@@ -1150,6 +1176,10 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     # ── SECTION 5 : EMPLOI, LOGEMENT, DÉPLACEMENTS ───────────────
     _pdf_section(pdf, "5. Emploi, logement et déplacements")
     _pdf_tuiles(pdf, code, _kind)
+    _pdf_section(pdf, "6. Équipements et services")
+    _pdf_equipements(pdf, code, _kind)
+    _pdf_section(pdf, "7. Accès aux médecins généralistes")
+    _pdf_medecins(pdf, code, _kind)
 
     # ── SECTION 6 : TOUTES LES AUTRES DONNÉES ────────────────────
     already_shown = set(territoire_keys + revenus_keys + pauvrete_keys +
@@ -1157,7 +1187,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     remaining = {k: v for k, v in all_data.items()
                  if k not in already_shown and v is not None}
     if remaining:
-        _pdf_section(pdf, "6. Données complémentaires")
+        _pdf_section(pdf, "8. Données complémentaires")
         for i, (k, v) in enumerate(remaining.items()):
             _pdf_row(pdf, k, v, i % 2 == 0)
 
@@ -1208,7 +1238,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
                      not m['content'].startswith("Bonjour !")]
         if exchanges:
             pdf.add_page()
-            _pdf_section(pdf, "7. Analyse de l'assistant IA")
+            _pdf_section(pdf, "9. Analyse de l'assistant IA")
             pdf.set_font(charte.POLICE, "", 8)
             pdf.set_text_color(30, 30, 30)
             for content, role in exchanges:
@@ -1696,6 +1726,62 @@ def lire_tuiles(code, kind):
     return calcul, [nom for nom, _ in zones], en_panne
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_observations_equipements(geos):
+    """Une erreur est levée, donc jamais mise en cache."""
+    return tuiles.interroger("DS_BPE", geos, equipements.FILTRES, INSEE_KEY)
+
+
+def lire_equipements(code, kind):
+    """(tuiles, noms des zones, en panne) pour les équipements et services."""
+    if kind not in tuiles.PREFIXES:
+        return [], [], False
+    communes = load_pop_data_cached()
+    departement = reperes.departement_principal(communes, code, kind)
+    zones = tuiles.zones(code, kind, departement)
+    geos = tuple(geo for _, geo in zones)
+    try:
+        observations = get_observations_equipements(geos)
+    except (requests.RequestException, ValueError) as e:
+        print(f"Tuiles équipements : {e}")
+        return [], [], True
+    populations = [equipements.population(communes, geo) for geo in geos]
+    return equipements.calculer(observations, geos, populations), [nom for nom, _ in zones], False
+
+
+def afficher_equipements(code, kind):
+    st.markdown("#### Équipements et services")
+    with chargement("Lecture de la base des équipements..."):
+        calcul, noms, en_panne = lire_equipements(code, kind)
+    if en_panne:
+        st.warning("L'INSEE n'a pas répondu pour les équipements.")
+        st.button("Réessayer", key="reessayer_equipements")
+    elif calcul:
+        st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
+        st.caption("Base permanente des équipements, INSEE (API Melodi). Repères : nombre pour "
+                   "10 000 habitants. Un praticien compté ici ne prend pas forcément de nouveaux patients.")
+
+
+def lire_medecins(code, kind):
+    """(tuiles, noms des zones) pour l'accès aux médecins, depuis le fichier embarqué."""
+    if kind not in tuiles.PREFIXES:
+        return [], []
+    communes = load_pop_data_cached()
+    departement = reperes.departement_principal(communes, code, kind)
+    zones = tuiles.zones(code, kind, departement)
+    return medecins.calculer(communes, [geo for _, geo in zones]), [nom for nom, _ in zones]
+
+
+def afficher_medecins(code, kind):
+    calcul, noms = lire_medecins(code, kind)
+    if calcul:
+        st.markdown("#### Accès aux médecins généralistes")
+        st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
+        st.caption("Accessibilité potentielle localisée (APL), DREES : elle tient compte des médecins "
+                   "des communes voisines et de l'âge des habitants. Ni un délai de rendez-vous, ni un "
+                   "nombre de médecins acceptant de nouveaux patients.")
+
+
 def afficher_tuiles(code, kind):
     """Emploi, logement et déplacements, comparés au département et à la France."""
     st.markdown("#### Emploi, logement et déplacements")
@@ -1843,6 +1929,8 @@ if data:
                 
                 note = render_note(row['CODE'], type_col, row['TITLE'], label_type, indicators)
                 afficher_tuiles(row['CODE'], type_col)
+                afficher_equipements(row['CODE'], type_col)
+                afficher_medecins(row['CODE'], type_col)
 
                 prefix = "EPCI" if type_col in ["EPCI", "intercommunalites"] else ("COM" if type_col == "communes" else ("DEP" if type_col == "departements" else "REG"))
                 url_insee = f"https://www.insee.fr/fr/statistiques/2011101?geo={prefix}-{row['CODE']}"
