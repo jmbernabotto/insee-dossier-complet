@@ -149,7 +149,7 @@ def _contour_territoire(code, kind, name):
         m = {"EPCI": "epcis", "intercommunalites": "epcis", "communes": "communes"}
         url = f"https://geo.api.gouv.fr/{m[kind]}/{clean_code}?format=geojson&geometry=contour"
         try:
-            r = requests.get(url, timeout=10)
+            r = requests.get(url, timeout=30)
             if r.status_code == 200:
                 data = r.json()
                 features = [data] if data.get('type') == 'Feature' else data.get('features', [])
@@ -221,7 +221,7 @@ def _contours_communes(parent_code, parent_kind):
         raise ContourIndisponible("pas de carte communale à cette échelle")
     
     try:
-        r = requests.get(url, timeout=15)
+        r = requests.get(url, timeout=30)
         if r.status_code == 200:
             data = r.json()
             if data.get('features'):
