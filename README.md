@@ -32,7 +32,8 @@ La note de territoire affiche aussi des tuiles emploi, logement et déplacements
 recensement (API Melodi) et comparées au département et à la France. S'y ajoutent les équipements et
 services (base permanente, API Melodi) et l'accès aux médecins généralistes (APL de la DREES, embarqué ;
 à rafraîchir avec `python outils/maj_apl.py`), puis la délinquance enregistrée (SSMSI, embarquée ;
-`python outils/maj_securite.py`).
+`python outils/maj_securite.py`) et les arrêtés de catastrophe naturelle (GASPAR, embarqués ;
+`python outils/maj_catnat.py`).
 
 La rubrique « Maturité numérique et IA » indique si un délégué à la protection des données est
 déclaré à la CNIL, les pages du site officiel sur les algorithmes et l'IA (clé Exa), et les lieux de
