@@ -21,6 +21,8 @@ import medecins
 import onglet_corpus
 import onglet_seance
 import reperes
+import risques
+import securite
 import tuiles
 import ui
 import web
@@ -806,6 +808,15 @@ def build_ai_context(code, kind, indicators):
     calcul, noms, _ = lire_equipements(code, kind)
     context.update(tuiles.pour_contexte(calcul, noms))
     context.update(tuiles.pour_contexte(*lire_medecins(code, kind)))
+    calcul, noms = lire_securite(code, kind)
+    context.update(tuiles.pour_contexte(calcul, noms))
+    absents = securite.non_diffuses(calcul)
+    if absents:
+        context["Délinquance non diffusée pour ce territoire (ne pas lire comme zéro)"] = ", ".join(absents)
+    calcul, noms, dernier = lire_risques(code, kind)
+    context.update(tuiles.pour_contexte(calcul, noms))
+    if dernier:
+        context["Catastrophes naturelles"] = dernier
 
     return context
 
@@ -971,6 +982,22 @@ def _pdf_medecins(pdf, code, kind):
     _pdf_tableau(pdf, *tuiles.tableau(calcul, noms, "APL"), "")
     _pdf_note(pdf, "DREES : consultations accessibles par habitant et par an, offre des communes "
                    "voisines comprise.")
+
+
+def _pdf_securite(pdf, code, kind):
+    calcul, noms = lire_securite(code, kind)
+    absents = securite.non_diffuses(calcul)
+    message = f"Non diffusé (trop peu de faits) : {', '.join(absents)}." if absents else ""
+    _pdf_tableau(pdf, *tuiles.tableau(calcul, noms, "Faits"), message)
+    _pdf_note(pdf, "Délinquance enregistrée (SSMSI). Territoire : nombre de faits (pour 1 000). "
+                   "Cambriolages rapportés aux logements, le reste aux habitants. env. : estimation.")
+
+
+def _pdf_risques(pdf, code, kind):
+    calcul, noms, dernier = lire_risques(code, kind)
+    _pdf_tableau(pdf, *tuiles.tableau(calcul, noms, "Arrêtés"), "")
+    _pdf_note(pdf, f"{dernier} Base GASPAR (copie ADEME). Territoire : nombre (moyenne par commune). "
+                   "Repères : moyenne par commune.")
 
 
 def _pdf_elus(pdf, code, kind):
@@ -1180,6 +1207,10 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     _pdf_equipements(pdf, code, _kind)
     _pdf_section(pdf, "7. Accès aux médecins généralistes")
     _pdf_medecins(pdf, code, _kind)
+    _pdf_section(pdf, "8. Sécurité")
+    _pdf_securite(pdf, code, _kind)
+    _pdf_section(pdf, "9. Risques : catastrophes naturelles")
+    _pdf_risques(pdf, code, _kind)
 
     # ── SECTION 6 : TOUTES LES AUTRES DONNÉES ────────────────────
     already_shown = set(territoire_keys + revenus_keys + pauvrete_keys +
@@ -1187,7 +1218,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
     remaining = {k: v for k, v in all_data.items()
                  if k not in already_shown and v is not None}
     if remaining:
-        _pdf_section(pdf, "8. Données complémentaires")
+        _pdf_section(pdf, "10. Données complémentaires")
         for i, (k, v) in enumerate(remaining.items()):
             _pdf_row(pdf, k, v, i % 2 == 0)
 
@@ -1238,7 +1269,7 @@ def generate_insee_pdf(title, code, type_label, url_insee, indicators, ai_messag
                      not m['content'].startswith("Bonjour !")]
         if exchanges:
             pdf.add_page()
-            _pdf_section(pdf, "9. Analyse de l'assistant IA")
+            _pdf_section(pdf, "11. Analyse de l'assistant IA")
             pdf.set_font(charte.POLICE, "", 8)
             pdf.set_text_color(30, 30, 30)
             for content, role in exchanges:
@@ -1782,6 +1813,48 @@ def afficher_medecins(code, kind):
                    "nombre de médecins acceptant de nouveaux patients.")
 
 
+def lire_securite(code, kind):
+    """(tuiles, noms des zones) pour la délinquance, depuis le fichier embarqué."""
+    if kind not in tuiles.PREFIXES:
+        return [], []
+    communes = load_pop_data_cached()
+    departement = reperes.departement_principal(communes, code, kind)
+    zones = tuiles.zones(code, kind, departement)
+    return securite.calculer(communes, [geo for _, geo in zones]), [nom for nom, _ in zones]
+
+
+def afficher_securite(code, kind):
+    calcul, noms = lire_securite(code, kind)
+    if calcul:
+        st.markdown("#### Sécurité")
+        st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
+        st.caption("Délinquance enregistrée par la police et la gendarmerie (SSMSI), selon le lieu des "
+                   "faits. Elle dépend aussi du dépôt de plainte et de l'activité des services : ce "
+                   "n'est pas une mesure de toute la délinquance.")
+
+
+def lire_risques(code, kind):
+    """(tuiles, noms des zones, dernier arrêté) pour les catastrophes naturelles."""
+    if kind not in tuiles.PREFIXES:
+        return [], [], ""
+    communes = load_pop_data_cached()
+    departement = reperes.departement_principal(communes, code, kind)
+    zones = tuiles.zones(code, kind, departement)
+    geos = [geo for _, geo in zones]
+    return (risques.calculer(communes, geos), [nom for nom, _ in zones],
+            risques.dernier(communes, geos[0]))
+
+
+def afficher_risques(code, kind):
+    calcul, noms, dernier = lire_risques(code, kind)
+    if calcul:
+        st.markdown("#### Risques : catastrophes naturelles")
+        st.markdown(tuiles.html(calcul, noms), unsafe_allow_html=True)
+        st.caption(f"{dernier} Arrêtés de reconnaissance (base GASPAR, copie ADEME) ; repères : "
+                   "moyenne par commune. Un arrêté constate un sinistre passé : il ne mesure pas "
+                   "l'exposition future. Plans de prévention et DICRIM : voir georisques.gouv.fr.")
+
+
 def afficher_tuiles(code, kind):
     """Emploi, logement et déplacements, comparés au département et à la France."""
     st.markdown("#### Emploi, logement et déplacements")
@@ -1931,6 +2004,8 @@ if data:
                 afficher_tuiles(row['CODE'], type_col)
                 afficher_equipements(row['CODE'], type_col)
                 afficher_medecins(row['CODE'], type_col)
+                afficher_securite(row['CODE'], type_col)
+                afficher_risques(row['CODE'], type_col)
 
                 prefix = "EPCI" if type_col in ["EPCI", "intercommunalites"] else ("COM" if type_col == "communes" else ("DEP" if type_col == "departements" else "REG"))
                 url_insee = f"https://www.insee.fr/fr/statistiques/2011101?geo={prefix}-{row['CODE']}"
