@@ -132,8 +132,12 @@ def load_insee(endpt):
         st.error(f"Erreur de connexion INSEE : {e}")
         return []
 
+class ContourIndisponible(Exception):
+    """Levée dans les fonctions mises en cache : un échec n'est ainsi jamais mémorisé."""
+
+
 @st.cache_data(show_spinner=False)
-def get_geo(code, kind, name):
+def _contour_territoire(code, kind, name):
     clean_code = str(code).strip()
     
     # Stratégie différenciée selon le type de territoire
@@ -148,18 +152,6 @@ def get_geo(code, kind, name):
                 if features:
                     return gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
         except: pass
-        
-        # Fallback pour Lens (62498) si l'API échoue
-        if clean_code == "62498" and kind == "communes":
-            lens_fallback = {
-                "type": "Feature",
-                "properties": {"nom": "Lens", "code": "62498"},
-                "geometry": {
-                    "type": "Polygon",
-                    "coordinates": [[[2.84097, 50.44823], [2.84153, 50.44786], [2.84305, 50.44854], [2.84097, 50.44823]]] # Simplified
-                }
-            }
-            return gpd.GeoDataFrame.from_features([lens_fallback], crs="EPSG:4326")
     
     elif kind == "departements":
         # Source alternative fiable pour les départements
@@ -192,17 +184,37 @@ def get_geo(code, kind, name):
                 if not gdf.empty: return gdf
         except: pass
         
+    raise ContourIndisponible(clean_code)
+
+
+def get_geo(code, kind, name):
+    """Contour du territoire, ou None : la demande suivante réessaiera."""
+    try:
+        return _contour_territoire(code, kind, name)
+    except ContourIndisponible:
+        pass
+    # Secours pour Lens (62498) si l'API échoue
+    if str(code).strip() == "62498" and kind == "communes":
+        lens_fallback = {
+            "type": "Feature",
+            "properties": {"nom": "Lens", "code": "62498"},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[2.84097, 50.44823], [2.84153, 50.44786], [2.84305, 50.44854], [2.84097, 50.44823]]] # Simplified
+            }
+        }
+        return gpd.GeoDataFrame.from_features([lens_fallback], crs="EPSG:4326")
     return None
 
 @st.cache_data
-def get_communes_of_territory(parent_code, parent_kind):
+def _contours_communes(parent_code, parent_kind):
     """Récupère toutes les communes d'un territoire parent avec simplification des contours."""
     if parent_kind == "departements":
         url = f"https://geo.api.gouv.fr/departements/{parent_code}/communes?format=geojson&geometry=contour&fields=nom,code,population,surface"
     elif parent_kind in ["EPCI", "intercommunalites"]:
         url = f"https://geo.api.gouv.fr/epcis/{parent_code}/communes?format=geojson&geometry=contour&fields=nom,code,population,surface"
     else:
-        return None
+        raise ContourIndisponible("pas de carte communale à cette échelle")
     
     try:
         r = requests.get(url, timeout=15)
@@ -215,8 +227,17 @@ def get_communes_of_territory(parent_code, parent_kind):
                 gdf['densite'] = gdf['population'] / (gdf['surface'] / 100)
                 return gdf
     except Exception as e:
+        raise ContourIndisponible(str(e)) from e
+    raise ContourIndisponible(f"réponse {r.status_code} sans commune")
+
+
+def get_communes_of_territory(parent_code, parent_kind):
+    """Communes du territoire avec leurs contours, ou None : la demande suivante réessaiera."""
+    try:
+        return _contours_communes(parent_code, parent_kind)
+    except ContourIndisponible as e:
         st.error(f"Erreur lors de la récupération des communes : {e}")
-    return None
+        return None
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def get_indicateurs_communes(codes, nom):
@@ -1807,6 +1828,10 @@ if data:
                             ).add_to(m)
                             
                             st_folium(m, width=None, height=450, returned_objects=[], key="map_main", use_container_width=True)
+                        else:
+                            st.warning("Le contour de ce territoire n'a pas pu être chargé : la carte est absente.")
+                            # Le clic suffit à relancer la page, donc le chargement
+                            st.button("Réessayer", key="reessayer_carte")
                 
                 with c2:
                     with st.container():
